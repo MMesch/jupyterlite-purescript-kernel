@@ -1,0 +1,44 @@
+# Build the GMP-free wasm GHC package (nix/ghc-wasm-native.nix) and smoke-test it.
+name: ghc-wasm-native
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - nix/**
+      - flake.nix
+      - flake.lock
+      - .github/workflows/ghc-wasm-native.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      - name: Build
+        run: nix build .#ghc-wasm-native --print-build-logs
+
+      - name: Smoke test (compile and run a program with big integers, check for GMP)
+        run: |
+          cat > Main.hs <<'HS'
+          main :: IO ()
+          main = print (product [1..30 :: Integer])
+          HS
+          export PATH=$(nix build --no-link --print-out-paths .#ghc-wasm-native)/bin:$PATH
+          wasm32-wasi-ghc --version
+          wasm32-wasi-ghc -O Main.hs -o main.wasm
+          nix shell nixpkgs#wasmtime nixpkgs#wabt --command sh -c '
+            test "$(wasmtime main.wasm)" = 265252859812191058636308480000000
+            ! wasm-objdump -x main.wasm | grep -q __gmpn_
+          '
+          echo "ok: runs, no GMP"

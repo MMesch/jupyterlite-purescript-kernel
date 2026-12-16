@@ -1,0 +1,54 @@
+[build-system]
+requires = ["hatchling>=1.27", "hatch-nodejs-version>=0.3.2", "hatch-jupyter-builder>=0.5"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jupyterlite-purescript-kernel"
+readme = "README.md"
+license = "BSD-3-Clause"
+license-files = ["LICENSE", "repl-core/LICENSE.purescript"]
+requires-python = ">=3.10"
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Framework :: Jupyter",
+    "Framework :: Jupyter :: JupyterLab",
+    "Framework :: Jupyter :: JupyterLab :: 4",
+    "Framework :: Jupyter :: JupyterLab :: Extensions",
+    "Framework :: Jupyter :: JupyterLab :: Extensions :: Prebuilt",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+]
+dependencies = []
+dynamic = ["version", "description", "authors", "urls", "keywords"]
+
+[tool.hatch.version]
+source = "nodejs"
+
+[tool.hatch.metadata.hooks.nodejs]
+fields = ["description", "authors", "urls", "keywords"]
+
+[tool.hatch.build.targets.sdist]
+# the built extension (with the compiler wasm and the precompiled core set) is part of the sdist,
+# so installing from it needs neither node nor a wasm GHC
+artifacts = ["jupyterlite_purescript_kernel/labextension"]
+exclude = [".github", "site/_output", "repl-core/build", "assets", "node_modules", "lib"]
+
+[tool.hatch.build.targets.wheel.shared-data]
+"jupyterlite_purescript_kernel/labextension" = "share/jupyter/labextensions/jupyterlite-purescript-kernel"
+
+[tool.hatch.build.hooks.version]
+path = "jupyterlite_purescript_kernel/_version.py"
+
+[tool.hatch.build.hooks.jupyter-builder]
+dependencies = ["hatch-jupyter-builder>=0.5"]
+build-function = "hatch_jupyter_builder.npm_builder"
+# the extension is built beforehand (./build.sh needs the compiler wasm and network access for
+# the core set); building the Python package only checks that it is there
+ensured-targets = [
+    "jupyterlite_purescript_kernel/labextension/package.json",
+    "jupyterlite_purescript_kernel/labextension/static/style.js",
+    "jupyterlite_purescript_kernel/labextension/static/purs/purs-repl-core.wasm",
+    "jupyterlite_purescript_kernel/labextension/static/purs/bundle.json",
+    "jupyterlite_purescript_kernel/labextension/static/purs/THIRD-PARTY-LICENSES.txt",
+]
+skip-if-exists = ["jupyterlite_purescript_kernel/labextension/static/style.js"]

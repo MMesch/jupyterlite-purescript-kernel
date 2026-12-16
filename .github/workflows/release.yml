@@ -1,0 +1,94 @@
+# Build the Python package (wheel + sdist with the prebuilt extension), smoke-test it, and publish
+# it with PyPI trusted publishing (no token):
+#   - a tag vX.Y.Z (must match package.json's version) publishes to PyPI;
+#   - running the workflow by hand publishes to TestPyPI (a dry run).
+# Both need this repository + workflow + environment registered as a trusted publisher on
+# (Test)PyPI for the project jupyterlite-purescript-kernel.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Tag matches the package version
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test "${GITHUB_REF_NAME}" = "v${version}" || {
+            echo "tag ${GITHUB_REF_NAME} does not match package.json version ${version}" >&2; exit 1; }
+
+      - name: Build tools and the JupyterLite build environment
+        # the same pins as environment.yml
+        run: |
+          pip install build 'jupyterlab>=4.6.5,<4.7' 'jupyterlite-core>=0.8.7,<0.9'
+
+      - name: purs-repl-core.wasm from its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/fetch-repl-core.sh
+
+      - name: Extension (TypeScript, bundle, precompiled core set)
+        run: |
+          npm ci
+          ./build.sh
+
+      - name: Wheel and sdist
+        run: python -m build
+
+      - name: Smoke test (clean environment, plain JupyterLite site)
+        run: |
+          python -m venv /tmp/smoke
+          /tmp/smoke/bin/pip install dist/*.whl 'jupyterlite-core>=0.8.7,<0.9' 'jupyterlab>=4.6.5,<4.7'
+          mkdir -p /tmp/site/content
+          cp test/notebooks/kernel-checks.ipynb /tmp/site/content/
+          cd /tmp/site && /tmp/smoke/bin/jupyter lite build --contents content
+          test -f _output/extensions/jupyterlite-purescript-kernel/static/purs/purs-repl-core.wasm
+          test -f _output/extensions/jupyterlite-purescript-kernel/static/purs/THIRD-PARTY-LICENSES.txt
+          grep -q '"jupyterlite-purescript-kernel"' _output/jupyter-lite.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: ${{ startsWith(github.ref, 'refs/tags/') && 'pypi' || 'testpypi' }}
+    permissions:
+      id-token: write  # trusted publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish to PyPI
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+      - name: Publish to TestPyPI
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/

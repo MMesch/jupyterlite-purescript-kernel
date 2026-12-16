@@ -1,0 +1,20 @@
+# Nix
+result
+result-*
+
+# JS / TypeScript build
+node_modules/
+lib/
+jupyterlite_purescript_kernel/labextension/
+*.tsbuildinfo
+
+# kernel assets (precompiled core set) and the REPL core build tree
+assets/
+repl-core/build/
+
+# JupyterLite site build
+site/_output/
+site/.jupyterlite.doit.db
+jupyterlite_purescript_kernel/_version.py
+dist/
+*.egg-info/

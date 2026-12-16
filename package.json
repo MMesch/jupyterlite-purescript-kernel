@@ -1,0 +1,62 @@
+{
+  "name": "jupyterlite-purescript-kernel",
+  "version": "0.1.0-alpha.1",
+  "description": "PureScript kernel for JupyterLite: the PureScript compiler as WebAssembly in the browser",
+  "license": "BSD-3-Clause",
+  "author": "jupyterlite-purescript-kernel contributors",
+  "homepage": "https://github.com/MMesch/jupyterlite-purescript-kernel",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MMesch/jupyterlite-purescript-kernel.git"
+  },
+  "bugs": {
+    "url": "https://github.com/MMesch/jupyterlite-purescript-kernel/issues"
+  },
+  "private": true,
+  "keywords": [
+    "jupyterlab-extension",
+    "jupyterlite",
+    "purescript"
+  ],
+  "files": [
+    "lib/**/*.js",
+    "style/*.css"
+  ],
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "style": "style/index.css",
+  "type": "module",
+  "scripts": {
+    "build": "tsc && npm run build:labextension && node build-assets.mjs",
+    "build:lib": "tsc",
+    "build:labextension": "node node_modules/@jupyter/builder/lib/build-labextension.js --core-package-file $JUPYTERLAB_CORE_PACKAGE .",
+    "build:assets": "node build-assets.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@jupyterlab/application": "~4.6.0",
+    "@jupyterlab/cells": "~4.6.0",
+    "@jupyterlab/coreutils": "~6.6.0",
+    "@jupyterlab/notebook": "~4.6.0",
+    "@jupyterlab/rendermime": "~4.6.0",
+    "@jupyterlab/rendermime-interfaces": "~3.14.0",
+    "@jupyterlab/services": "~7.6.0",
+    "@jupyterlite/services": "^0.8.0",
+    "@lumino/widgets": "^2.0.0"
+  },
+  "devDependencies": {
+    "@bjorn3/browser_wasi_shim": "0.4.2",
+    "@jupyter/builder": "^1.4.0",
+    "typescript": "~5.9.0"
+  },
+  "jupyterlab": {
+    "extension": true,
+    "outputDir": "jupyterlite_purescript_kernel/labextension",
+    "sharedPackages": {
+      "@jupyterlite/services": {
+        "bundled": false,
+        "singleton": true
+      }
+    }
+  }
+}

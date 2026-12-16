@@ -1,0 +1,19 @@
+.lite-fp-purescript-stale {
+  color: var(--jp-ui-font-color2);
+  font-style: italic;
+  padding: 2px 0;
+}
+
+/* reactive notebooks (src/reactive/frontend.ts): cells whose inputs changed but that were not
+   re-run because they have effects */
+.lite-fp-purescript-stale {
+  box-shadow: inset 4px 0 0 var(--jp-warn-color1, #f57c00);
+}
+.lite-fp-purescript-stale .jp-OutputArea {
+  opacity: 0.55;
+}
+.lite-fp-purescript-stale .jp-InputPrompt::after {
+  content: ' stale';
+  color: var(--jp-warn-color1, #f57c00);
+  font-size: var(--jp-ui-font-size0, 10px);
+}

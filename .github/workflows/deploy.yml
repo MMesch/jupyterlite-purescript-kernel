@@ -1,0 +1,68 @@
+# Build the demo JupyterLite site and deploy it to GitHub Pages.
+#
+# purs-repl-core.wasm is not built here (it needs the GMP-free wasm GHC, see repl-core/README.md):
+# scripts/fetch-repl-core.sh gets it from the GitHub release named in repl-core/RELEASE.
+name: Deploy demo site
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: JupyterLite build environment
+        # the same pins as environment.yml
+        run: |
+          pip install 'jupyterlab>=4.6.5,<4.7' 'jupyterlite-core>=0.8.7,<0.9' \
+            jupyter-ai-lite==0.22.0 jupyter-ai-pi-lite==0.2.6
+
+      - name: purs-repl-core.wasm from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/fetch-repl-core.sh
+
+      - name: Kernel extension and precompiled core set
+        run: |
+          npm ci
+          ./build.sh
+
+      - name: JupyterLite site
+        working-directory: site
+        run: jupyter lite build
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/_output
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

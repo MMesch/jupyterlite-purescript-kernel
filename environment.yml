@@ -1,0 +1,17 @@
+# JupyterLite build environment for the demo site (the compilers come from the Nix flake).
+#   micromamba create -f environment.yml
+#   micromamba activate jupyterlite-purescript
+name: jupyterlite-purescript
+channels:
+  - conda-forge
+dependencies:
+  - python 3.13.*
+  - pip
+  # JupyterLite 0.8.x is built on JupyterLab 4.6; keep the two in step.
+  - jupyterlab >=4.6.5,<4.7
+  - jupyterlite-core >=0.8.7,<0.9
+  - pip:
+    # in-browser AI chat (Jupyternaut) and the pi coding agent persona; versions that share
+    # one chat stack (jupyter-chat-components 0.7) — jupyterlite-ai 0.20 does not
+    - jupyter-ai-lite ==0.22.0
+    - jupyter-ai-pi-lite ==0.2.6
