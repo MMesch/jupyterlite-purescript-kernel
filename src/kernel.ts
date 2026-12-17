@@ -5,7 +5,7 @@ import type { KernelMessage } from '@jupyterlab/services';
 import { PathExt } from '@jupyterlab/coreutils';
 import { BaseKernel, type IKernel } from '@jupyterlite/services';
 
-import { formatCompileError, summarizeCompileError } from './errors';
+import { formatCompileError, summarizeCompileError, summarizeRuntimeError } from './errors';
 import type { IInputContext, IKernelHost, IKernelPlugin, IReplResult, KernelPluginFactory } from './plugins';
 import { RUN_MIME, mapStack, runs } from './runner';
 import { Runtime, type Modules } from './runtime';
@@ -52,6 +52,9 @@ Magics (first line of a cell):
   %%js NAME             the rest of the cell is the foreign module of module NAME
   %load PATH ...        compile modules from files (Foo.purs, with Foo.js next to it as its
                         foreign module); a directory loads all .purs files in it
+  %%python              the rest of the cell is Python (pyjs: CPython from emscripten-forge),
+                        run in the session's Python; Kernel.Python reaches the same one
+  %install-python PKG   install Python packages from emscripten-forge (e.g. numpy)
   %reset                forget imports and declarations (= :clear)
   %help                 this text
 `;
@@ -89,7 +92,7 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     this._ready = this._call({ type: 'init' }).then(r => {
       if (!r.ok) throw new Error(`PureScript compiler failed to start: ${r.log}`);
     });
-    this._runtime = new Runtime(new URL('output/', this._assetsUrl).href);
+    this._runtime = new Runtime(new URL('output/', this._assetsUrl).href, () => this._imports);
     this._plugins = (options.plugins ?? []).map(create => create(this));
     this._files = options.files;
   }
@@ -155,6 +158,8 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     if (firstLine === '%reset') return this._input(':clear');
     if (/^%load(\s|$)/.test(firstLine)) return this._load(firstLine.split(/\s+/).slice(1));
     if (/^%install(\s|$)/.test(firstLine)) return this._install(firstLine.split(/\s+/).slice(1));
+    if (firstLine === '%%python') return this._python(code.slice(code.indexOf('\n') + 1));
+    if (/^%install-python(\s|$)/.test(firstLine)) return this._installPython(firstLine.split(/\s+/).slice(1));
     let m = firstLine.match(/^%install-js\s+(\S+)\s+(\S+)$/);
     if (m) {
       this._imports[m[1]] = m[2];
@@ -337,11 +342,36 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
       log: (text, name) => this.stream({ name, text })
     });
     if (!error) return this._ok();
-    const mapped = mapStack(error, modules);
-    // the first line (e.g. "Error: too big") as summary, the stack (with cell positions) below
-    const evalue = mapped.split('\n', 1)[0];
-    this.publishExecuteError({ ename: 'RuntimeError', evalue, traceback: [mapped] });
-    return { status: 'error', execution_count: this.executionCount, ename: 'RuntimeError', evalue, traceback: [mapped] };
+    return this._runtimeError('RuntimeError', mapStack(error, modules));
+  }
+
+  /** A runtime error: a one-line summary (e.g. "Error: too big") as evalue, the stack below. */
+  private _runtimeError(ename: string, text: string): KernelMessage.IExecuteReplyMsg['content'] {
+    const evalue = summarizeRuntimeError(text);
+    this.publishExecuteError({ ename, evalue, traceback: [text] });
+    return { status: 'error', execution_count: this.executionCount, ename, evalue, traceback: [text] };
+  }
+
+  /** A %%python cell, in the session's Python (started on first use). */
+  private async _python(code: string): Promise<KernelMessage.IExecuteReplyMsg['content']> {
+    const output = await this._outputElement();
+    const r = await this._runtime.runPython(code, output, (text, name) => this.stream({ name, text }));
+    if (r.error) return this._runtimeError('PythonError', r.error);
+    return r.text ? this._text(r.text) : this._ok();
+  }
+
+  /** %install-python: packages from emscripten-forge into the session's Python. */
+  private async _installPython(packages: string[]): Promise<KernelMessage.IExecuteReplyMsg['content']> {
+    if (!packages.length) return this._error('UsageError', 'usage: %install-python PACKAGE ...');
+    const t0 = performance.now();
+    try {
+      const py = await this._runtime.python();
+      await py.installPackages(packages);
+    } catch (e: any) {
+      return this._error('InstallError', String(e?.message ?? e));
+    }
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    return this._text(`installed ${packages.join(', ')} (Python) in ${secs} s\n`);
   }
 
   /** An element in the cell's output: publish a RUN_MIME output and wait for its renderer. */

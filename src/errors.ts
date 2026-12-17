@@ -54,3 +54,18 @@ export function summarizeCompileError(text: string): string {
     .replace(/\s+(The following instance|while checking|while inferring|in value declaration|in type class instance)\b.*$/, '');
   return summary.length > 160 ? summary.slice(0, 157) + '...' : summary || 'compile error';
 }
+
+/**
+ * A one-line summary of a runtime error: its first line, but for a Python exception (pyjs'
+ * PythonError, whose message is the traceback) the traceback's last line, e.g.
+ * "ZeroDivisionError: division by zero".
+ */
+export function summarizeRuntimeError(text: string): string {
+  const lines = text.split('\n');
+  if (/^PythonError\b/.test(lines[0])) {
+    const end = lines.findIndex(line => /^\s+at /.test(line));
+    const traceback = (end < 0 ? lines : lines.slice(0, end)).filter(line => line.trim());
+    return traceback.at(-1)?.trim() ?? lines[0];
+  }
+  return lines[0];
+}

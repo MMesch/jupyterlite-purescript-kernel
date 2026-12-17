@@ -5,7 +5,8 @@
 // (Kernel.Output.element); console output and errors go to the running cell. `x <- action`
 // cells run their action here and hand the result to their module (Kernel.Output-like global
 // __purescriptKernel.bound). What a cell registers with Kernel.Output.onCleanup runs when its
-// output goes away (runner.ts calls cleanUp).
+// output goes away (runner.ts calls cleanUp). Python (pyjs, started on first use) runs here too:
+// Kernel.Python and %%python cells share it.
 
 /** Emitted JS by module: {Module: {'index.js', 'index.js.map'?, 'foreign.js'?}} */
 export type Modules = Record<string, Record<string, string | undefined>>;
@@ -59,6 +60,9 @@ export function cleanUp(output: HTMLElement): void {
   }
 }
 
+/** pyjs: CPython from emscripten-forge with a JS FFI (replace with `%install-js pyjs URL`). */
+export const PYJS_URL = 'https://cdn.jsdelivr.net/npm/@derthorsten/pyjs@7.0.0/dist/index.js';
+
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body>
 <script type="module">window.__import = url => import(url);</script></body></html>`;
 
@@ -70,14 +74,21 @@ export class Runtime {
   private _active: IActive | null = null;
   /** results of `x <- action` by cell module and name, for their foreign modules */
   private _bound = new Map<string, unknown>();
+  private _python: Promise<any> | undefined;
   private _forward = (e: Event) => {
     const win = this._frame.contentWindow as any;
     const Ctor = win?.[e.constructor.name];
     if (Ctor) win.dispatchEvent(new Ctor(e.type, e));
   };
 
-  /** core: base URL of the precompiled core output (…/output/) */
-  constructor(private _core: string) {
+  /**
+   * core: base URL of the precompiled core output (…/output/); imports: the %install-js mappings
+   * (for pyjs)
+   */
+  constructor(
+    private _core: string,
+    private _imports: () => Record<string, string> = () => ({})
+  ) {
     const frame = (this._frame = document.createElement('iframe'));
     frame.setAttribute('aria-hidden', 'true');
     frame.tabIndex = -1;
@@ -129,7 +140,8 @@ export class Runtime {
         const output = this._active!.output;
         cleanups.set(output, [...(cleanups.get(output) ?? []), action]);
       },
-      bound: (cell: string, name: string) => this._bound.get(`${cell}.${name}`)
+      bound: (cell: string, name: string) => this._bound.get(`${cell}.${name}`),
+      python: () => this.python()
     };
     return win;
   }
@@ -162,6 +174,49 @@ export class Runtime {
       this._active = null;
     }
     return active.errors[0];
+  }
+
+  /** The session's Python (pyjs), started on first use; a failed start is tried again next time. */
+  python(): Promise<any> {
+    if (!this._python) {
+      this._python = (async () => {
+        const win = await this._window;
+        const { initializePyjsRuntime } = await win.__import(this._imports().pyjs ?? PYJS_URL);
+        return initializePyjsRuntime({});
+      })();
+      this._python.catch(() => (this._python = undefined));
+    }
+    return this._python;
+  }
+
+  /**
+   * A %%python cell: run the code (top-level await allowed) like a cell of a Python kernel;
+   * resolves with the repr of the last expression's value, or an error.
+   */
+  async runPython(code: string, output: HTMLElement, log: IRunOptions['log']): Promise<{ text?: string; error?: string }> {
+    let py: any;
+    try {
+      py = await this.python();
+    } catch (e: any) {
+      return { error: `Python did not start: ${e?.stack ?? e}` };
+    }
+    const active: IActive = (this._active = { output, log, errors: [] });
+    let text: string | undefined;
+    try {
+      const value = await py.runPythonAsync(code);
+      if (value !== undefined && value !== null) {
+        const builtins = py.pyimport('builtins');
+        text = builtins.repr(value) + '\n';
+        builtins.destroy();
+        if (typeof value.destroy === 'function') value.destroy();
+      }
+      await new Promise(resolve => setTimeout(resolve, 50));
+    } catch (e: any) {
+      active.errors.unshift(String(e?.stack ?? e));
+    } finally {
+      this._active = null;
+    }
+    return active.errors.length ? { error: active.errors[0] } : { text };
   }
 
   /** Run an Aff until it completes (Effect.Aff.runAff_), with its result or error. */

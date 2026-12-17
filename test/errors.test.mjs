@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { formatCompileError, summarizeCompileError } from '../lib/errors.js';
+import { formatCompileError, summarizeCompileError, summarizeRuntimeError } from '../lib/errors.js';
 
 // real purs output (from the check notebooks)
 const typeError = 'Error found:\nin module \u001b[33m$PSCI\u001b[0m\nat cells/cell-1.purs:2:5 - 2:11 (line 2, column 5 - line 2, column 11)\n\n  Could not match type\n  \u001b[33m        \u001b[0m\n  \u001b[33m  String\u001b[0m\n  \u001b[33m        \u001b[0m\n  with type\n  \u001b[33m     \u001b[0m\n  \u001b[33m  Int\u001b[0m\n  \u001b[33m     \u001b[0m\n\nwhile checking that type \u001b[33mString\u001b[0m\n  is at least as general as type \u001b[33mInt\u001b[0m\nwhile checking that expression \u001b[33m\"oops\"\u001b[0m\n  has type \u001b[33mInt\u001b[0m\nin value declaration \u001b[33mx\u001b[0m\n\nSee https://github.com/purescript/documentation/blob/master/errors/TypesDoNotUnify.md for more information,\nor to contribute content related to this error.\n';
@@ -29,4 +29,10 @@ test('a one-line summary without colours', () => {
 test('summaries stop at purs follow-up text', () => {
   const ambiguous = 'Error found:\nat <internal>:0:0 - 0:0 (line 0, column 0 - line 0, column 0)\n\n  No type class instance was found for\n  \u001b[33m  \u001b[0m\n  \u001b[33m  PSCI.Support.Eval t1\u001b[0m\n  \u001b[33m  \u001b[0m\n  The following instance partially overlaps the above constraint\n';
   assert.equal(summarizeCompileError(ambiguous), 'No type class instance was found for PSCI.Support.Eval t1');
+});
+
+test('runtime errors: the first line, for Python the last traceback line', () => {
+  assert.equal(summarizeRuntimeError('Error: too big\n    at _crashWith (purescript/Partial.js:3:9)'), 'Error: too big');
+  const python = 'PythonError: Traceback (most recent call last):\n  File "<exec>", line 1, in <module>\n    1 / 0\n    ~~^~~\nZeroDivisionError: division by zero\n\n    at Object.runPython (https://cdn.example.com/pyjs/dist/index.js:1:100)';
+  assert.equal(summarizeRuntimeError(python), 'ZeroDivisionError: division by zero');
 });

@@ -16,7 +16,7 @@ const PACKAGE_SET = '87.0.0';
 const PACKAGES = [
   'prelude', 'console', 'effect', 'psci-support', 'arrays', 'ordered-collections', 'strings',
   'lists', 'maybe', 'either', 'tuples', 'transformers', 'foldable-traversable', 'integers',
-  'numbers', 'refs', 'random', 'web-html',
+  'numbers', 'refs', 'random', 'web-html', 'aff',
 ];
 // the kernel's own modules (Kernel.Output), compiled with the core set
 const KERNEL_LIB = join(here, 'kernel-lib');

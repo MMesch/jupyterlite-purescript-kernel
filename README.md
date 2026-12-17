@@ -41,6 +41,8 @@ imported by other cells; `%%js Name` gives it a foreign module (for `foreign imp
 | `%install-js NAME URL` | `import x from "NAME"` in `%%js` cells loads the ES module at URL |
 | `%%js NAME` | the rest of the cell is the foreign module of module NAME |
 | `%load PATH ...` | compile modules from files next to the notebook (`Foo.purs`, with `Foo.js` as its foreign module); a directory loads all `.purs` files in it, in dependency order |
+| `%%python` | the rest of the cell is Python, run in the session's Python (see [Python](#python)) |
+| `%install-python PKG ...` | install Python packages from emscripten-forge (e.g. numpy) |
 | `%reset` | forget imports and declarations (`:clear`) |
 | `%reactive on\|off\|status` | reactive mode (see below) |
 | `%help` | help |
@@ -90,14 +92,49 @@ Call `element` and `onCleanup` when the cell starts, before the first asynchrono
 
 Available packages: the precompiled core set from package set 87.0.0 (`build-assets.mjs`):
 prelude, console, effect, psci-support, arrays, ordered-collections, strings, lists, maybe,
-either, tuples, transformers, foldable-traversable, integers, numbers, refs, random, web-html and
-their dependencies (datetime, js-date, web-dom, web-events, ...; 388 modules), plus the kernel's
-`Kernel.Output`. Anything else in the package set: `%install`, e.g. `%install now` (~3 s: fetch,
+either, tuples, transformers, foldable-traversable, integers, numbers, refs, random, web-html,
+aff and their dependencies (datetime, js-date, web-dom, web-events, ...; 394 modules), plus the
+kernel's `Kernel.Output` and `Kernel.Python`. Anything else in the package set: `%install`, e.g. `%install now` (~3 s: fetch,
 SHA-256 check, compile) or `%install halogen` (~27 s, 18 packages; packages with JS FFI work). Installed packages last for the kernel session, as with `%pip install`; run the
 `%install` cell again in a new session. The worker keeps each installed package in IndexedDB
 (sources, compiled output, purs cache-db entries; keyed by compiler and package version), so
 that takes ~3 s and needs neither network nor a package compile. Registry downloads are also
 cached (Cache API).
+
+## Python
+
+The kernel session has a Python too: CPython with packages from
+[emscripten-forge](https://github.com/emscripten-forge/recipes) (numpy, scipy, pandas, ...), through
+[pyjs](https://github.com/emscripten-forge/pyjs), loaded from jsDelivr when Python is first used
+(`%install-js pyjs URL` replaces the pinned version). `%%python` cells and the `Kernel.Python`
+module use the same interpreter, so values pass between them:
+
+```
+%install-python numpy
+```
+```python
+%%python
+import numpy as np
+xs = np.arange(5.0) ** 2
+```
+```purescript
+import Kernel.Python as Py
+
+py <- Py.python
+(Py.getAs py "xs" :: Effect (Array Number))       -- [0.0,1.0,4.0,9.0,16.0]
+Py.set py "person" { name: "Ada", born: 1815 }    -- a dict in Python
+stats <- (Py.evalAs py "{'mean': float(np.mean(xs)), 'n': len(xs)}" :: Effect { mean :: Number, n :: Int })
+```
+
+- To Python (`set`): numbers, strings, booleans as they are, arrays → list, records → dict,
+  functions → callables (`mkFn2`, `mkEffectFn1`, ... for several arguments or effects).
+- From Python (`eval`, `get` as `Foreign`; `evalAs`, `getAs` typed with `FromPython`): lists,
+  tuples and numpy arrays (typed arrays) as `Array`, dicts as records, None as `Nothing`. A value
+  that does not fit the type is an error that says what was found.
+- Python errors show the traceback; the summary is its last line.
+- The interpreter belongs to the kernel session: a restart starts a new one, and each notebook has
+  its own. Downloaded packages are cached by the browser, so later starts are faster (cold: ~3 s
+  for Python, ~3 s for numpy).
 
 ## Modules in files
 
