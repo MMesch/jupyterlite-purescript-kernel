@@ -2,18 +2,26 @@
 // JavaScript kernel's. A module is evaluated once and stays loaded, so later cells reuse what
 // earlier ones computed (each definition cell is a module PSCI.CellN, see repl-core/Main.hs).
 // The page is same-origin with the notebook, so cells draw into their output element there
-// (Kernel.Output.element); console output and errors go to the running cell.
+// (Kernel.Output.element); console output and errors go to the running cell. `x <- action`
+// cells run their action here and hand the result to their module (Kernel.Output-like global
+// __purescriptKernel.bound). What a cell registers with Kernel.Output.onCleanup runs when its
+// output goes away (runner.ts calls cleanUp).
 
 /** Emitted JS by module: {Module: {'index.js', 'index.js.map'?, 'foreign.js'?}} */
 export type Modules = Record<string, Record<string, string | undefined>>;
+
+/** What to do with an input's modules (repl-core/app-repl/Main.hs, "steps"). */
+export type Step =
+  | { cell: string }
+  | { bind: { action: string; aff: boolean; cell: string; name: string } };
 
 export interface IRunOptions {
   /** JS of all modules that are not in the static core output */
   modules: Modules;
   /** npm names in foreign modules -> ES module URLs (%install-js) */
   imports: Record<string, string>;
-  /** cell modules to evaluate, in order */
-  cells: string[];
+  /** cell modules to evaluate and actions to bind, in order */
+  steps: Step[];
   /** then run this exported Effect */
   main?: { module: string; fn: string };
   /** the cell's output element (Kernel.Output.element) */
@@ -34,6 +42,23 @@ const FORWARDED = [
   'pointermove', 'pointerdown', 'pointerup', 'keydown', 'keyup', 'keypress'
 ];
 
+/** Cleanup actions (Kernel.Output.onCleanup) by output element. */
+const cleanups = new WeakMap<HTMLElement, (() => void)[]>();
+
+/** Run the cleanup actions of an output that goes away (newest first). */
+export function cleanUp(output: HTMLElement): void {
+  const actions = cleanups.get(output) ?? [];
+  cleanups.delete(output);
+  for (const action of actions.reverse()) {
+    try {
+      action();
+    } catch (e) {
+      // the runtime may be gone (kernel restarted); nothing is left to clean up then
+      console.warn('PureScript cleanup failed:', e);
+    }
+  }
+}
+
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body>
 <script type="module">window.__import = url => import(url);</script></body></html>`;
 
@@ -43,6 +68,8 @@ export class Runtime {
   /** linked modules: blob URL, and what it was linked from (a module is linked once per text) */
   private _linked = new Map<string, { source: string; url: string }>();
   private _active: IActive | null = null;
+  /** results of `x <- action` by cell module and name, for their foreign modules */
+  private _bound = new Map<string, unknown>();
   private _forward = (e: Event) => {
     const win = this._frame.contentWindow as any;
     const Ctor = win?.[e.constructor.name];
@@ -94,8 +121,16 @@ export class Runtime {
     const error = (text: string) => this._active?.errors.push(text);
     win.addEventListener('error', (e: any) => error(String(e.error?.stack ?? e.message)));
     win.addEventListener('unhandledrejection', (e: any) => error(String(e.reason?.stack ?? e.reason)));
-    // Kernel.Output.element (kernel-lib/src/Kernel/Output.js)
-    win.__purescriptKernel = { output: () => this._active?.output };
+    // Kernel.Output (kernel-lib/src/Kernel/Output.js) and bind cells (Main.hs)
+    win.__purescriptKernel = {
+      running: () => !!this._active,
+      output: () => this._active?.output,
+      onCleanup: (action: () => void) => {
+        const output = this._active!.output;
+        cleanups.set(output, [...(cleanups.get(output) ?? []), action]);
+      },
+      bound: (cell: string, name: string) => this._bound.get(`${cell}.${name}`)
+    };
     return win;
   }
 
@@ -105,7 +140,16 @@ export class Runtime {
     const active: IActive = (this._active = { output: options.output, log: options.log, errors: [] });
     try {
       const url = (mod: string) => this._link(mod, options.modules, options.imports);
-      for (const cell of options.cells) await win.__import(url(cell));
+      for (const step of options.steps) {
+        if ('bind' in step) {
+          const { action, aff, cell, name } = step.bind;
+          const it = (await win.__import(url(action))).it;
+          this._bound.set(`${cell}.${name}`, aff ? await this._runAff(it, url) : it());
+          await win.__import(url(cell));
+        } else {
+          await win.__import(url(step.cell));
+        }
+      }
       if (options.main) {
         const m = await win.__import(url(options.main.module));
         m[options.main.fn]();
@@ -118,6 +162,16 @@ export class Runtime {
       this._active = null;
     }
     return active.errors[0];
+  }
+
+  /** Run an Aff until it completes (Effect.Aff.runAff_), with its result or error. */
+  private async _runAff(aff: unknown, url: (mod: string) => string): Promise<unknown> {
+    const win = await this._window;
+    const Aff = await win.__import(url('Effect.Aff'));
+    const Either = await win.__import(url('Data.Either'));
+    return new Promise((resolve, reject) => {
+      Aff.runAff_((r: any) => () => (r instanceof Either.Left ? reject(r.value0) : resolve(r.value0)))(aff)();
+    });
   }
 
   /**

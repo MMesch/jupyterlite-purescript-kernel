@@ -29,6 +29,15 @@ assert.equal(await b.evaluate(`${button}.textContent`), 'clicked 0');
 for (let k = 0; k < 3; k++) { await b.evaluate(`${button}.click()`); await sleep(100); }
 await b.waitFor(`${button}.textContent === "clicked 3"`, 'three clicks');
 console.log('after 3 clicks:', await b.evaluate(`${button}.textContent`));
+// running the cell again cleans up the old app (onCleanup → dispose) and starts a new one
+console.log(`[2] Counter.main again (${await run(2)} s):`, JSON.stringify(await text(2)));
+await b.waitFor(`${button}?.textContent === "clicked 0"`, 'a fresh counter');
+assert.equal(await b.evaluate(`document.querySelectorAll("#counter").length`), 1);
+// an Aff's result (x <- action waits until it completes)
+console.log(`[3] msg <- delay ... (${await run(3)} s):`, JSON.stringify(await text(3)));
+assert.equal(await text(3), '');
+console.log(`[4] msg (${await run(4)} s):`, JSON.stringify(await text(4)));
+assert.equal(await text(4), '"waited"\n');
 console.log('halogen checks passed');
 b.close();
 process.exit(0);

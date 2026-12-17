@@ -1,6 +1,7 @@
 // Values are computed once and kept (test/notebooks/values-checks.ipynb): a definition is
 // evaluated when its cell runs, state (a Ref) persists between cells, redefinitions and
-// instances in their own cells work, and a cell draws into its output (Kernel.Output).
+// instances in their own cells work, a cell draws into its output (Kernel.Output), cleanup
+// actions run when the output goes away, and `x <- action` keeps an action's result.
 //   node test/values.mjs [site-url]          (default http://localhost:8001)
 import assert from 'node:assert/strict';
 import { browser, openNotebook } from './cdp.mjs';
@@ -46,6 +47,29 @@ console.log('cell 14 output element:', JSON.stringify(drawn));
 assert.equal(drawn, 'drawn into the output');
 // one hidden runtime page for the session, no iframes in outputs
 assert.equal(await b.evaluate(`document.querySelectorAll(".jp-OutputArea iframe").length`), 0);
+
+// cleanup: running cell 16 again removes its old output, which runs its onCleanup action
+const steps = [
+  [15, ''],                 // cleaned = a Ref
+  [16, ''],                 // onCleanup (count up)
+  [17, '0\n'],
+  [16, ''],                 // again: the first output's cleanup ran
+  [17, '1\n'],
+  [18, ''],                 // start <- Ref.read counter (an Effect's result, kept)
+  [19, '30\n'],
+  [5, '4\n'],               // the Ref changes; start does not
+  [19, '30\n'],
+  [20, ''],                 // xs <- pure [1, 2, 3] (any monad runs as an Effect), and a definition
+  [21, '[1,2,3,1,2,3]\n'],
+];
+for (const [i, want] of steps) {
+  const got = await run(i);
+  console.log(`[${i}] ${JSON.stringify(got)}`);
+  assert.equal(got, want, `cell ${i}`);
+}
+const bad = await run(22);
+console.log('[22]', JSON.stringify(bad));
+assert.match(bad, /bad <- \.\.\. needs an Effect or Aff action; this has type/);
 console.log('values checks passed');
 b.close();
 process.exit(0);

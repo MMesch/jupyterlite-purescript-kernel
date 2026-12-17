@@ -53,27 +53,40 @@ JS interop example (p5, drawn into the cell's output, which `Kernel.Output.eleme
 ```js
 %%js Sketch
 import p5 from "p5";
-export const circles = parent => n => () => { new p5(s => { /* setup, draw */ }, parent); };
+export const circles = parent => n => () => {
+  const sketch = new p5(s => { /* setup, draw */ }, parent);
+  return () => sketch.remove();  // stops the sketch
+};
 ```
 ```purescript
 module Sketch where
 import Prelude
 import Effect (Effect)
 import Web.HTML.HTMLElement (HTMLElement)
-foreign import circles :: HTMLElement -> Int -> Effect Unit
+foreign import circles :: HTMLElement -> Int -> Effect (Effect Unit)
 ```
 ```purescript
 import Sketch
-import Kernel.Output (element)
+import Kernel.Output (element, onCleanup)
 
 do
   el <- element
-  circles el 12
+  stop <- circles el 12
+  onCleanup stop
 ```
 
-Halogen the same way: `HA.runHalogenAff do el <- liftEffect element; runUI component unit el`
-(instead of `awaitBody`). Call `element` when the cell starts, before the first asynchronous
-step.
+`onCleanup` runs its action when the output goes away (the cell runs again, its output is
+cleared, the notebook is closed), so a re-run does not leave the old sketch running. Halogen the
+same way, instead of `awaitBody`:
+
+```purescript
+main = HA.runHalogenAff do
+  el <- liftEffect element
+  io <- runUI component unit el
+  liftEffect (onCleanup (launchAff_ io.dispose))
+```
+
+Call `element` and `onCleanup` when the cell starts, before the first asynchronous step.
 
 Available packages: the precompiled core set from package set 87.0.0 (`build-assets.mjs`):
 prelude, console, effect, psci-support, arrays, ordered-collections, strings, lists, maybe,
@@ -118,8 +131,17 @@ instead of re-running them. Every name is defined by one cell; cycles are refuse
 ## Values are kept
 
 A cell's definitions are evaluated once, when the cell runs, and later cells use the values (unlike
-`purs repl`, which recomputes all definitions for every expression). State lives on too: a
-`Ref` created in one cell is the same `Ref` in the next.
+`purs repl`, which recomputes all definitions for every expression). `x <- action` runs an
+Effect, or an Aff until it completes, and keeps its result as `x` (an action in another monad,
+like `pure`, runs as an Effect). State lives on too: a `Ref` created in one cell
+(`counter <- Ref.new 0`) is the same `Ref` in the next.
+
+```purescript
+counter <- Ref.new 0
+```
+```purescript
+Ref.modify (_ + 1) counter     -- 1, 2, 3, ... each time the cell runs
+```
 
 - Each declaration group becomes a module `PSCI.CellN` that imports the session's imports
   (including earlier cells); the kernel evaluates it once in the session's runtime page. An
@@ -128,11 +150,14 @@ A cell's definitions are evaluated once, when the cell runs, and later cells use
   (`f y = x + y`, then `x = 100`: `f` still uses the old `x`, as in ghci). In reactive mode the
   cells that depend on a redefinition are re-run instead. A definition also wins over imports
   (`map = 3` hides Prelude's `map`).
+- `x <- action` becomes a module with the action, which the kernel runs, and a cell module with
+  `foreign import x :: Result` whose foreign module takes the result from the kernel. In reactive
+  mode such cells count as effectful: they are marked stale, not re-run.
 - An instance for a type of an earlier cell would be an orphan in a module of its own: it is
   compiled together with that cell's declarations, which are then evaluated again.
-- Code that shows something draws into its cell's output (`Kernel.Output.element`). Things it
-  starts (timers, a p5 draw loop, a Halogen app) keep running until the kernel restarts, also when
-  the output is cleared.
+- Code that shows something draws into its cell's output (`Kernel.Output.element`). What it
+  starts (timers, a p5 draw loop, a Halogen app) keeps running until its `onCleanup` action runs,
+  or until the kernel restarts.
 
 ## How it works
 

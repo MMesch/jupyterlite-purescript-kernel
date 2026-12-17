@@ -5,7 +5,7 @@
 import type { IRenderMime } from '@jupyterlab/rendermime-interfaces';
 import { Widget } from '@lumino/widgets';
 
-import type { Modules } from './runtime';
+import { cleanUp, type Modules } from './runtime';
 
 export const RUN_MIME = 'application/vnd.lite-fp.purescript-run+json';
 
@@ -86,6 +86,7 @@ export function mapStack(text: string, modules: Modules): string {
 /** Renderer for RUN_MIME: the element a run draws into. */
 export class RunRenderer extends Widget implements IRenderMime.IRenderer {
   private _runId: string | undefined;
+  private _output: HTMLElement | undefined;
 
   constructor() {
     super();
@@ -96,6 +97,7 @@ export class RunRenderer extends Widget implements IRenderMime.IRenderer {
     const { runId } = model.data[RUN_MIME] as unknown as IRunData;
     if (runId === this._runId) return;  // already showing it
     this._runId = runId;
+    this._cleanUp();
     this.node.textContent = '';
     const attach = runs.get(runId);
     if (!attach) {
@@ -110,7 +112,19 @@ export class RunRenderer extends Widget implements IRenderMime.IRenderer {
     const output = document.createElement('div');
     output.className = 'lite-fp-purescript-output';
     this.node.appendChild(output);
+    this._output = output;
     attach(output);
+  }
+
+  /** The output goes away (cell re-run, outputs cleared, notebook closed): stop what it started. */
+  dispose(): void {
+    this._cleanUp();
+    super.dispose();
+  }
+
+  private _cleanUp(): void {
+    if (this._output) cleanUp(this._output);
+    this._output = undefined;
   }
 }
 

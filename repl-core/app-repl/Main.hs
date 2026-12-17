@@ -28,6 +28,7 @@
 --                                       given (dependency) order: a fast startup, no make
 --   {"cmd":"input", "text":"...", "file":"cells/cell-3.purs"|null, "deps":bool}
 --                                       a REPL input (imports, declarations, an expression,
+--                                       `x <- action` (an Effect or Aff whose result is kept as x),
 --                                       :type/:kind/:browse/:show/:clear/:print ...); "file"
 --                                       names it in source positions (errors, source maps);
 --                                       "deps": also return its dependency analysis (Deps.hs)
@@ -41,7 +42,12 @@
 --
 -- Response: {"ok":bool, "output":"...", "errors":"..."|null, "js":{module:{file:text}}|null,
 --            "main":"$main"|null, "deps":{defines, uses, imports, instances, effectful}|null,
---            "cells":[cell modules defined by this input, to evaluate in this order]}
+--            "steps":[what the kernel does with the input's modules, in order:
+--                     {"cell":"PSCI.Cell3"} evaluate a cell module, or
+--                     {"bind":{"action":"PSCI.Cell4","aff":bool,"cell":"PSCI.Cell5","name":"x"}}
+--                     run the action module's `it` (Effect, or Aff until it completes), give
+--                     its result to the cell module's `foreign import x` (through
+--                     globalThis.__purescriptKernel.bound), evaluate that cell module]}
 module Main (main) where
 
 import Prelude
@@ -112,9 +118,18 @@ data Response = Response
   , rCompletions :: Maybe (Int, [String])
   -- | modules loaded by "load", in dependency order
   , rModules :: Maybe [Text]
-  -- | cell modules defined by an input (to evaluate, in order)
-  , rCells :: [Text]
+  -- | what the kernel does with the input's modules, in order
+  , rSteps :: [Step]
   }
+
+data Step
+  = StepCell P.ModuleName
+  | StepBind { bindAction :: P.ModuleName, bindAff :: Bool, bindCell :: P.ModuleName, bindName :: Text }
+
+instance A.ToJSON Step where
+  toJSON (StepCell mn) = A.object ["cell" .= P.runModuleName mn]
+  toJSON (StepBind act aff cell name) = A.object
+    ["bind" .= A.object ["action" .= P.runModuleName act, "aff" .= aff, "cell" .= P.runModuleName cell, "name" .= name]]
 
 ok :: Response
 ok = Response True [] Nothing Nothing Nothing Nothing False Nothing Nothing []
@@ -130,7 +145,7 @@ instance A.ToJSON Response where
         A.Object o -> A.Object (o <> ("effectful" A..= rEffectful r))
         v -> v) (rDeps r)
     , "completions" .= fmap (\(start, ms) -> A.object ["start" .= start, "matches" .= ms]) (rCompletions r)
-    , "modules" .= rModules r, "cells" .= rCells r ]
+    , "modules" .= rModules r, "steps" .= rSteps r ]
 
 repl_step :: IO ()
 repl_step = do
@@ -251,10 +266,18 @@ compileModule file foreignFile = do
           js <- emitted mn
           pure ok { rJs = Just (M.singleton (P.runModuleName mn) js) }
 
+-- | A part of an input: one of purs repl's commands, or `x <- action`.
+data Input = Cmd Command | Bind P.Ident P.Expr
+
+-- | For the dependency analysis a bind is a definition of its name.
+asCommand :: Input -> Command
+asCommand (Cmd c) = c
+asCommand (Bind i e) = Decls [P.ValueDecl (P.nullSourceSpan, []) i P.Public [] [P.MkUnguarded e]]
+
 -- | Parse an input like purs repl's parseCommand, but with a file name for the source spans
--- (purs repl uses "" for all inputs, so source maps could not tell cells apart).
-parseInput :: FilePath -> String -> Either String [Command]
-parseInput _ text@(':' : _) = parseCommand text
+-- (purs repl uses "" for all inputs, so source maps could not tell cells apart), and binds.
+parseInput :: FilePath -> String -> Either String [Input]
+parseInput _ text@(':' : _) = map Cmd <$> parseCommand text
 parseInput file text =
   bimap (CST.prettyPrintError . NE.head) (mergeDecls . snd)
     . CST.runTokenParser (parseMany command <* CSTM.token CST.TokEof)
@@ -263,14 +286,25 @@ parseInput file text =
   where
   parseMany = CSTM.manyDelimited CST.TokLayoutStart CST.TokLayoutEnd CST.TokLayoutSep
   command = CSTM.oneOf $ NE.fromList
-    [ (\(_, mn, declType, asQ) -> Import (mn, declType, asQ)) . CST.convertImportDecl file <$> CST.parseImportDeclP
-    , Decls . CST.convertDeclaration file <$> CST.parseDeclP
-    , Expression . CST.convertExpr file <$> CST.parseExprP
+    [ bind
+    , Cmd . (\(_, mn, declType, asQ) -> Import (mn, declType, asQ)) . CST.convertImportDecl file <$> CST.parseImportDeclP
+    , Cmd . Decls . CST.convertDeclaration file <$> CST.parseDeclP
+    , Cmd . Expression . CST.convertExpr file <$> CST.parseExprP
     ]
+  -- name <- expression
+  bind = do
+    name <- CSTM.munch
+    case CST.tokValue name of
+      CST.TokLowerName [] n -> do
+        arrow <- CSTM.munch
+        case CST.tokValue arrow of
+          CST.TokLeftArrow _ -> Bind (P.Ident n) . CST.convertExpr file <$> CST.parseExprP
+          _ -> CSTM.parseFail arrow CST.ErrToken
+      _ -> CSTM.parseFail name CST.ErrToken
   -- consecutive declarations form one group (e.g. a signature and its equations)
-  mergeDecls (Decls as : bs) = case mergeDecls bs of
-    Decls bs' : cs' -> Decls (as <> bs') : cs'
-    cs' -> Decls as : cs'
+  mergeDecls (Cmd (Decls as) : bs) = case mergeDecls bs of
+    Cmd (Decls bs') : cs' -> Cmd (Decls (as <> bs')) : cs'
+    cs' -> Cmd (Decls as) : cs'
   mergeDecls (a : bs) = a : mergeDecls bs
   mergeDecls [] = []
 
@@ -278,7 +312,7 @@ parseInput file text =
 analyzeInput :: FilePath -> String -> IO Response
 analyzeInput file text = pure $ case parseInput file text of
   Left e -> failed e
-  Right cmds -> ok { rDeps = Just (analyze cmds) }
+  Right cmds -> ok { rDeps = Just (analyze (map asCommand cmds)) }
 
 -- | Drop the declarations that define these names (cells deleted from a reactive notebook).
 forget :: [Text] -> IO Response
@@ -357,10 +391,10 @@ cellNames st = nub
 -- declarations, as a new cell module that replaces it.
 defineCell :: PSCiState -> [P.Declaration] -> IO Response
 defineCell st ds = do
-  first <- compileCell st ds
+  first <- newCellName >>= \mn -> compileCell st mn [] M.empty ds
   case first of
     Left errs | cells@(_ : _) <- orphanHomes errs -> do
-      merged <- compileCell st (concatMap cellDecls cells ++ ds)
+      merged <- newCellName >>= \mn -> compileCell st mn [] M.empty (concatMap cellDecls cells ++ ds)
       either (pure . failed . errorsText) (cellDefined st) merged
     Left errs -> pure (failed (errorsText errs))
     Right x -> cellDefined st x
@@ -374,12 +408,88 @@ defineCell st ds = do
   isImport P.ImportDeclaration {} = True
   isImport _ = False
 
-compileCell :: PSCiState -> [P.Declaration] -> IO (Either P.MultipleErrors (P.Module, P.ExternsFile))
-compileCell st ds = do
+newCellName :: IO P.ModuleName
+newCellName = do
   n <- atomicModifyIORef' cellCounter (\i -> (i + 1, i + 1))
-  let mn = P.ModuleName ("PSCI.Cell" <> T.pack (show n))
-      m = P.Module P.nullSourceSpan [] mn (map importDecl (psciImportedModules st) ++ ds) Nothing
-  fmap ((m,) . fst) <$> runMake (rebuild (loadedExterns st) M.empty m)
+  pure (P.ModuleName ("PSCI.Cell" <> T.pack (show n)))
+
+-- | Compile declarations as cell module mn (with the session's imports, extra imports and a
+-- foreign module).
+compileCell :: PSCiState -> P.ModuleName -> [ImportedModule] -> M.Map P.ModuleName FilePath -> [P.Declaration]
+            -> IO (Either P.MultipleErrors (P.Module, P.ExternsFile))
+compileCell st mn extra foreigns ds = do
+  let m = P.Module P.nullSourceSpan [] mn (map importDecl (psciImportedModules st ++ extra) ++ ds) Nothing
+  fmap ((m,) . fst) <$> runMake (rebuild (loadedExterns st) foreigns m)
+
+-- | `x <- action`: the action becomes a module whose `it` the kernel runs (an Effect, or an Aff
+-- until it completes); x is a `foreign import x :: Result` of a new cell module, whose foreign
+-- module takes the result from the kernel. So x is computed once, like a definition.
+defineBind :: PSCiState -> P.Ident -> P.Expr -> IO Response
+defineBind st ident expr
+  | T.any (== '\'') (P.runIdent ident) = pure (failed ("bind a name without ' (" <> T.unpack (P.runIdent ident) <> " <- ...)"))
+  | otherwise = do
+  first <- action expr
+  -- an action in any monad (`xs <- pure [1]`) runs as an Effect, as purs repl evaluates it
+  second <- case first of
+    Right (_, _, Nothing) -> action (P.TypedValue True expr (P.srcTypeApp effect P.srcTypeWildcard))
+    _ -> pure first
+  case (first, second) of
+    (Left e, _) -> pure (failed e)
+    (_, Right ((act, actExt), _, Just (aff, result))) -> do
+          let actMn = P.getModuleName act
+          mn <- newCellName
+          let name = P.runIdent ident
+              foreignFile = "repl/foreign-" <> T.unpack (P.runModuleName mn) <> ".js"
+              -- the result type is fully qualified: import the modules it mentions by their names
+              quals = [ (m, P.Implicit, Just m) | m <- typeModules result ]
+              decl = P.ExternDeclaration (P.nullSourceSpan, []) ident result
+          writeFile foreignFile $ T.unpack $ "export const " <> name <> " = globalThis.__purescriptKernel.bound("
+            <> T.pack (show (P.runModuleName mn)) <> ", " <> T.pack (show name) <> ");\n"
+          cell <- compileCell st mn quals (M.singleton mn foreignFile) [decl]
+          case cell of
+            Left errs -> pure (failed (errorsText errs))
+            Right x -> do
+              res <- cellDefined (updateLoadedExterns (++ [(act, actExt)]) st) x
+              actJs <- emitted actMn
+              pure res { rJs = Just (M.insert (P.runModuleName actMn) actJs (fromMaybe M.empty (rJs res)))
+                       , rSteps = [StepBind actMn aff mn name], rEffectful = True }
+    -- not an action, also not as an Effect: report the type it has
+    (Right (_, ty, _), _) ->
+      pure (failed (T.unpack (P.runIdent ident) <> " <- ... needs an Effect or Aff action; this has type\n  "
+                    <> P.prettyPrintType maxBound ty))
+
+  where
+  effect = P.srcTypeConstructor (P.Qualified (P.ByModuleName (P.ModuleName "$Effect")) (P.ProperName "Effect"))
+  -- compile `it = e` as a module of its own; its type, and the action's result type
+  action e = do
+    actMn <- newCellName
+    let P.Module ss cs _ ds ex = createTemporaryModule False st e
+        act = P.Module ss cs actMn ds ex
+    r <- runMake (rebuild (loadedExterns st) M.empty act)
+    pure $ case r of
+      Left errs -> Left (errorsText errs)
+      Right (actExt, env) -> case M.lookup (P.mkQualified (P.Ident "it") actMn) (P.names env) of
+        Nothing -> Left "Could not find the action's type"
+        Just (ty, _, _) -> Right ((act, actExt), ty, actionResult ty)
+
+-- | The result type of an Effect or Aff (with the action's type variables), and whether it is
+-- an Aff.
+actionResult :: P.SourceType -> Maybe (Bool, P.SourceType)
+actionResult = go id
+  where
+  go wrap ty = case ty of
+    P.ForAll a vis v k inner _ -> go (wrap . (\t -> P.ForAll a vis v k t Nothing)) inner
+    P.TypeApp _ (P.TypeConstructor _ (P.Qualified (P.ByModuleName m) n)) res
+      | (P.runModuleName m, P.runProperName n) == ("Effect", "Effect") -> Just (False, wrap res)
+      | (P.runModuleName m, P.runProperName n) == ("Effect.Aff", "Aff") -> Just (True, wrap res)
+    _ -> Nothing
+
+typeModules :: P.SourceType -> [P.ModuleName]
+typeModules = nub . P.everythingOnTypes (++) modules
+  where
+  modules (P.TypeConstructor _ (P.Qualified (P.ByModuleName m) _)) = [m]
+  modules (P.TypeOp _ (P.Qualified (P.ByModuleName m) _)) = [m]
+  modules _ = []
 
 cellDefined :: PSCiState -> (P.Module, P.ExternsFile) -> IO Response
 cellDefined st (m, ext) = do
@@ -390,7 +500,7 @@ cellDefined st (m, ext) = do
               $ hideNames False (`S.member` new) st
       writeIORef stateRef st'
       js <- emitted mn
-      pure ok { rJs = Just (M.singleton (P.runModuleName mn) js), rCells = [P.runModuleName mn] }
+      pure ok { rJs = Just (M.singleton (P.runModuleName mn) js), rSteps = [StepCell mn] }
 
 -- | Completions for the end of a line, with purs repl's completer (names in scope, modules,
 -- types, directives).
@@ -410,13 +520,15 @@ runInput file withDeps text = case parseInput file text of
   Left e -> pure (failed e)
   Right cmds -> do
     r <- go ok cmds
-    pure $ if withDeps then r { rDeps = Just (analyze cmds) } else r
+    pure $ if withDeps then r { rDeps = Just (analyze (map asCommand cmds)) } else r
   where
   go acc [] = pure acc
   go acc (c : cs) = do
-    r <- command c
+    r <- case c of
+      Cmd cmd -> command cmd
+      Bind name e -> readIORef stateRef >>= \st -> defineBind st name e
     let acc' = acc { rOutput = rOutput acc <> rOutput r, rJs = rJs r <> rJs acc
-                   , rMain = maybe (rMain acc) Just (rMain r), rCells = rCells acc <> rCells r
+                   , rMain = maybe (rMain acc) Just (rMain r), rSteps = rSteps acc <> rSteps r
                    , rEffectful = rEffectful acc || rEffectful r }
     if rOk r then go acc' cs else pure acc' { rOk = False, rErrors = rErrors r }
 

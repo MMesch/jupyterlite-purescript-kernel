@@ -2,6 +2,8 @@
 // kernel at a few points without the kernel knowing about them. With no plugin active a hook is
 // an empty loop.
 
+import type { Step } from './runtime';
+
 /** Answer of the REPL core (repl-core/app-repl/Main.hs), plus worker fields. */
 export interface IReplResult {
   ok: boolean;
@@ -11,8 +13,8 @@ export interface IReplResult {
   main?: string | null;
   log?: string;
   installed?: string[];
-  /** cell modules (PSCI.CellN) an input defined, to evaluate in this order */
-  cells?: string[];
+  /** what to do with the input's modules: evaluate cell modules, bind actions' results */
+  steps?: Step[];
   /** dependency analysis (repl-core/app-repl/Deps.hs), when asked for */
   deps?: {
     defines: string[];

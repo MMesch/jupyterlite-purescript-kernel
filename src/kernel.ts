@@ -37,8 +37,10 @@ Cells work like \`purs repl\`: imports and declarations are kept, an expression 
 
 Values are computed once: a cell's definitions are evaluated when it runs and reused by later
 cells (also state, e.g. a Ref). A redefinition is used from then on; code defined earlier keeps
-what it was built with (like ghci). Code that shows something (DOM, p5, Halogen) draws into
-the cell's output: \`import Kernel.Output (element)\`, then \`el <- element\` when the cell starts.
+what it was built with (like ghci). \`x <- action\` runs an Effect (or an Aff, until it
+completes) and keeps its result as x. Code that shows something (DOM, p5, Halogen) draws into
+the cell's output: \`import Kernel.Output (element, onCleanup)\`, then \`el <- element\` when the
+cell starts; \`onCleanup stop\` runs stop when the output goes away (e.g. the cell runs again).
 
 Module cells: a cell starting with \`module Name where\` is compiled as a module; import it
 in other cells. Its JavaScript (for \`foreign import\`s) goes into a cell starting with
@@ -207,7 +209,7 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     const r: IReplResult = await this._call({ type: 'input', text, file, deps });
     if (r.output) this.stream({ name: 'stdout', text: r.output });
     const reply = !r.ok ? this._compileError(r.errors ?? r.log ?? 'error')
-      : r.cells?.length || r.main ? await this._run(r)
+      : r.steps?.length || r.main ? await this._run(r)
       : this._ok();
     await this._after(ctx, r);
     return reply;
@@ -321,12 +323,15 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
   private async _run(r: IReplResult): Promise<KernelMessage.IExecuteReplyMsg['content']> {
     Object.assign(this._cellJs, r.js ?? {});
     const modules = { ...this._installed, ...this._moduleJs, ...this._cellJs };
-    // definitions alone show nothing; Kernel.Output.element gets a detached element there
-    const output = r.main ? await this._outputElement() : document.createElement('div');
+    // definitions alone show nothing (Kernel.Output.element gets a detached element there);
+    // expressions and actions (x <- action) may
+    const steps = r.steps ?? [];
+    const shows = !!r.main || steps.some(step => 'bind' in step);
+    const output = shows ? await this._outputElement() : document.createElement('div');
     const error = await this._runtime.run({
       modules,
       imports: this._imports,
-      cells: r.cells ?? [],
+      steps,
       main: r.main ? { module: '$PSCI', fn: r.main } : undefined,
       output,
       log: (text, name) => this.stream({ name, text })
