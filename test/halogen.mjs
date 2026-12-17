@@ -1,5 +1,5 @@
 // A Halogen app in the kernel: install halogen, a counter component in a module cell, run it,
-// click its button inside the output iframe and check the count.
+// click its button in the cell output and check the count.
 //   node test/halogen.mjs [site-url]          (default http://localhost:8001)
 import assert from 'node:assert/strict';
 import { browser, openNotebook, sleep } from './cdp.mjs';
@@ -23,13 +23,12 @@ console.log(`[1] module Counter (${await run(1)} s):`, (await text(1)).trim());
 assert.match(await text(1), /module Counter compiled/);
 console.log(`[2] Counter.main (${await run(2)} s):`, JSON.stringify(await text(2)));
 
-const button = `document.querySelector(".jp-OutputArea iframe")?.contentDocument?.getElementById("counter")`;
+const button = `document.querySelector(".jp-OutputArea #counter")`;
 await b.waitFor(`!!${button}`, 'counter button in the output');
 assert.equal(await b.evaluate(`${button}.textContent`), 'clicked 0');
 for (let k = 0; k < 3; k++) { await b.evaluate(`${button}.click()`); await sleep(100); }
 await b.waitFor(`${button}.textContent === "clicked 3"`, 'three clicks');
-const height = await b.evaluate(`document.querySelector(".jp-OutputArea iframe").style.height`);
-console.log('after 3 clicks:', await b.evaluate(`${button}.textContent`), '| iframe height:', height);
+console.log('after 3 clicks:', await b.evaluate(`${button}.textContent`));
 console.log('halogen checks passed');
 b.close();
 process.exit(0);

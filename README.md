@@ -10,13 +10,15 @@
 
 A JupyterLite kernel that compiles PureScript in the browser: the REPL core of the real `purs`
 compiler (0.15.17, `repl-core/`, built for wasm32-wasi with a GMP-free GHC) runs as a long-lived
-instance in a web worker on `@bjorn3/browser_wasi_shim`; compiled code runs in an iframe in the
-cell's output.
+instance in a web worker on `@bjorn3/browser_wasi_shim`; compiled code runs in one hidden page
+per kernel session, so values computed by a cell are kept for later cells, as in a JavaScript
+kernel.
 
 ## Using it
 
 Cells behave like `purs repl` (imports and declarations are kept; redefining replaces;
-expressions are evaluated: Effect values run, other values are printed with Show):
+expressions are evaluated: Effect values run, other values are printed with Show), except that
+values are computed once (see [Values are kept](#values-are-kept)):
 
 ```purescript
 import Data.Array (range)
@@ -43,7 +45,7 @@ imported by other cells; `%%js Name` gives it a foreign module (for `foreign imp
 | `%reactive on\|off\|status` | reactive mode (see below) |
 | `%help` | help |
 
-JS interop example (p5, drawn into the output):
+JS interop example (p5, drawn into the cell's output, which `Kernel.Output.element` returns):
 
 ```
 %install-js p5 https://cdn.jsdelivr.net/npm/p5@2.4.0/lib/p5.esm.min.js
@@ -51,25 +53,34 @@ JS interop example (p5, drawn into the output):
 ```js
 %%js Sketch
 import p5 from "p5";
-export const circles = n => () => { new p5(s => { /* setup, draw */ }); };
+export const circles = parent => n => () => { new p5(s => { /* setup, draw */ }, parent); };
 ```
 ```purescript
 module Sketch where
 import Prelude
 import Effect (Effect)
-foreign import circles :: Int -> Effect Unit
+import Web.HTML.HTMLElement (HTMLElement)
+foreign import circles :: HTMLElement -> Int -> Effect Unit
 ```
 ```purescript
 import Sketch
-circles 12
+import Kernel.Output (element)
+
+do
+  el <- element
+  circles el 12
 ```
+
+Halogen the same way: `HA.runHalogenAff do el <- liftEffect element; runUI component unit el`
+(instead of `awaitBody`). Call `element` when the cell starts, before the first asynchronous
+step.
 
 Available packages: the precompiled core set from package set 87.0.0 (`build-assets.mjs`):
 prelude, console, effect, psci-support, arrays, ordered-collections, strings, lists, maybe,
-either, tuples, transformers, foldable-traversable, integers, numbers, refs, random and their
-dependencies (229 modules). Anything else in the package set: `%install`, e.g.
-`%install datetime` (~7 s: fetch, SHA-256 check, compile) or `%install js-date` (packages with
-JS FFI work). Installed packages last for the kernel session, as with `%pip install`; run the
+either, tuples, transformers, foldable-traversable, integers, numbers, refs, random, web-html and
+their dependencies (datetime, js-date, web-dom, web-events, ...; 388 modules), plus the kernel's
+`Kernel.Output`. Anything else in the package set: `%install`, e.g. `%install now` (~3 s: fetch,
+SHA-256 check, compile) or `%install halogen` (~27 s, 18 packages; packages with JS FFI work). Installed packages last for the kernel session, as with `%pip install`; run the
 `%install` cell again in a new session. The worker keeps each installed package in IndexedDB
 (sources, compiled output, purs cache-db entries; keyed by compiler and package version), so
 that takes ~3 s and needs neither network nor a package compile. Registry downloads are also
@@ -104,15 +115,26 @@ instead of re-running them. Every name is defined by one cell; cycles are refuse
   browsers offer no debugger API to the page).
 - `Debug.spy` / `trace` (`%install debug`) print intermediate values as cell output.
 
-## How it works
+## Values are kept
 
-Values are **recomputed, not shared** between cells. The REPL keeps the *definitions* of earlier
-cells; evaluating an expression compiles a module with those definitions plus the expression, and
-the output iframe runs that whole module. So a cell does not read a value another cell left
-behind, it recomputes it from the same code (as `purs repl` does, with a fresh node process per
-evaluation). For pure code this is invisible; but expensive definitions are recomputed in every
-cell that uses them, and live objects created while a cell runs (a p5 sketch, DOM elements, a
-`Ref`, a WebSocket) exist only in that cell's output.
+A cell's definitions are evaluated once, when the cell runs, and later cells use the values (unlike
+`purs repl`, which recomputes all definitions for every expression). State lives on too: a
+`Ref` created in one cell is the same `Ref` in the next.
+
+- Each declaration group becomes a module `PSCI.CellN` that imports the session's imports
+  (including earlier cells); the kernel evaluates it once in the session's runtime page. An
+  expression compiles to a module importing those, so evaluating it computes only itself.
+- A redefinition is used by the cells after it; code defined earlier keeps what it was built with
+  (`f y = x + y`, then `x = 100`: `f` still uses the old `x`, as in ghci). In reactive mode the
+  cells that depend on a redefinition are re-run instead. A definition also wins over imports
+  (`map = 3` hides Prelude's `map`).
+- An instance for a type of an earlier cell would be an orphan in a module of its own: it is
+  compiled together with that cell's declarations, which are then evaluated again.
+- Code that shows something draws into its cell's output (`Kernel.Output.element`). Things it
+  starts (timers, a p5 draw loop, a Halogen app) keep running until the kernel restarts, also when
+  the output is cleared.
+
+## How it works
 
 - `repl-core/`: purs-repl-core.wasm (see its README), purs repl's core as a wasm reactor.
 - `src/kernel.ts`: sends a cell to the REPL core as one input (purs repl's parser splits it into
@@ -126,15 +148,17 @@ cell that uses them, and live objects created while a cell runs (a p5 sketch, DO
   registry metadata, gzip/tar unpacking — browser APIs only (also tested under node).
   `%install` adds the sources to the worker's FS and compiles; on errors it rolls back, on
   success the new packages go to IndexedDB (`commit`).
-  Installed packages' JS is not in the static `output/`, so the kernel passes it to each run.
-- `src/runner.ts`: a MIME renderer for `application/vnd.lite-fp.purescript-run+json`. The kernel
-  registers the emitted JS for a run id and publishes only the id as display data (the JS stays
-  out of the saved notebook); the renderer links it (core imports → static
-  `output/`, foreign module → blob URL, npm names → import map) and runs `$main` in an iframe,
-  forwarding `console.*` back to the kernel as stdout/stderr. Outputs saved from an earlier
-  session are not re-run.
-- The iframe is same-origin (it imports the core modules from the site), so cell code has the
-  same access as the JupyterLite page, like the JavaScript kernel.
+  Installed packages' JS is not in the static `output/`; the kernel keeps it for linking.
+- `src/runtime.ts`: the session's runtime, a hidden same-origin iframe. It links modules (core
+  imports → static `output/`, others → blob URLs, npm names in foreign modules → the
+  `%install-js` URLs) once per module text, so a module is evaluated once; runs cell modules and
+  `$main`; sends `console.*` and errors to the running cell. A kernel restart removes it (and
+  everything still running in it).
+- `src/runner.ts`: a MIME renderer for `application/vnd.lite-fp.purescript-run+json`: the
+  element in the cell's output that `Kernel.Output.element` returns. The saved notebook holds only
+  a run id; outputs saved from an earlier session are not re-run.
+- The runtime page is same-origin, so cell code has the same access as the JupyterLite page (and
+  can draw into the notebook), like the JavaScript kernel.
 
 ## Demo site (GitHub Pages)
 
@@ -188,8 +212,9 @@ RUN_EACH=1 node test/run-notebook.mjs \
 
 | | |
 |---|---|
-| compiler worker ready (download, filesystem, precompiled core set, `import Prelude`) | ~4.6 s (local; was ~9 s before loading externs directly) |
-| `purs-repl-core.wasm` / `bundle.json` | 24.0 / 12.9 MB raw |
+| compiler worker ready (download, filesystem, precompiled core set, `import Prelude`) | ~3.5 s (local; was ~9 s before loading externs directly) |
+| `purs-repl-core.wasm` / `bundle.json` | 24.4 / 16.2 MB raw, 2.7 / 1.3 MB brotli |
+| Halogen counter: `%install halogen` / first run | ~27 s / ~2.4 s |
 | per cell (REPL input + run) | ~0.2–0.5 s; 18-cell check notebook 9 s (was 31 s) |
 
 ## Trademarks

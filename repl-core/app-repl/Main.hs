@@ -12,6 +12,12 @@
 -- "reactor" for the browser. The instance stays alive between calls, so loaded externs and the
 -- REPL state are kept in memory and each input only compiles the temporary module.
 --
+-- Unlike purs repl, declarations are not kept as let bindings that every later evaluation
+-- recomputes: each declaration group becomes a module PSCI.CellN (importing the session's imports,
+-- including earlier cells), which the kernel evaluates once; later inputs import it. A newer
+-- definition of a name hides the older one in those imports (like a JS kernel's redefinitions:
+-- code compiled against the old definition keeps it).
+--
 -- Protocol: the host writes a JSON request to repl/request.json in the WASI file system, calls
 -- the exported repl_step, and reads repl/response.json.
 --
@@ -34,7 +40,8 @@
 --                                       compile a whole module (a notebook "module cell")
 --
 -- Response: {"ok":bool, "output":"...", "errors":"..."|null, "js":{module:{file:text}}|null,
---            "main":"$main"|null, "deps":{defines, uses, imports, instances, effectful}|null}
+--            "main":"$main"|null, "deps":{defines, uses, imports, instances, effectful}|null,
+--            "cells":[cell modules defined by this input, to evaluate in this order]}
 module Main (main) where
 
 import Prelude
@@ -45,14 +52,14 @@ import Data.Aeson ((.:), (.:?), (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Types qualified as A
 import Data.ByteString.Lazy qualified as BL
-import Data.IORef (IORef, newIORef, readIORef, writeIORef)
+import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Bifunctor (bimap)
 import Data.Char (isAlphaNum)
 import Data.List (nub)
 import Data.List (foldl', sort)
 import Data.List.NonEmpty qualified as NE
 import Data.Map qualified as M
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Set qualified as S
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -65,12 +72,12 @@ import Language.PureScript.CST.Monad qualified as CSTM
 import Language.PureScript.Constants.Prim qualified as C
 import Language.PureScript.Interactive.Completion (completion')
 import Language.PureScript.Interactive.Message (helpMessage)
-import Language.PureScript.Interactive.Module (createTemporaryModule, createTemporaryModuleForImports, createTemporaryModuleForKind, modulesDir)
+import Language.PureScript.Interactive.Module (createTemporaryModule, createTemporaryModuleForImports, createTemporaryModuleForKind, importDecl, modulesDir)
 import Language.PureScript.Interactive.Parser (parseCommand)
 import Language.PureScript.Interactive.Printer (printModuleSignatures)
 import Language.PureScript.Interactive.Types
 
-import Deps (Analysis, analyze, isEffectful, nameOf, nameText)
+import Deps (Analysis, analyze, isEffectful)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 import System.Console.Haskeline.Completion (Completion(..))
@@ -87,6 +94,11 @@ foreign export ccall repl_step :: IO ()
 stateRef :: IORef PSCiState
 stateRef = unsafePerformIO (newIORef initialPSCiState)
 
+-- | Number of the last cell module (PSCI.CellN); never reused, the kernel keeps old ones loaded.
+{-# NOINLINE cellCounter #-}
+cellCounter :: IORef Int
+cellCounter = unsafePerformIO (newIORef 0)
+
 data Response = Response
   { rOk :: Bool
   , rOutput :: [String]
@@ -100,13 +112,15 @@ data Response = Response
   , rCompletions :: Maybe (Int, [String])
   -- | modules loaded by "load", in dependency order
   , rModules :: Maybe [Text]
+  -- | cell modules defined by an input (to evaluate, in order)
+  , rCells :: [Text]
   }
 
 ok :: Response
-ok = Response True [] Nothing Nothing Nothing Nothing False Nothing Nothing
+ok = Response True [] Nothing Nothing Nothing Nothing False Nothing Nothing []
 
 failed :: String -> Response
-failed e = Response False [] (Just e) Nothing Nothing Nothing False Nothing Nothing
+failed e = Response False [] (Just e) Nothing Nothing Nothing False Nothing Nothing []
 
 instance A.ToJSON Response where
   toJSON r = A.object
@@ -116,7 +130,7 @@ instance A.ToJSON Response where
         A.Object o -> A.Object (o <> ("effectful" A..= rEffectful r))
         v -> v) (rDeps r)
     , "completions" .= fmap (\(start, ms) -> A.object ["start" .= start, "matches" .= ms]) (rCompletions r)
-    , "modules" .= rModules r ]
+    , "modules" .= rModules r, "cells" .= rCells r ]
 
 repl_step :: IO ()
 repl_step = do
@@ -270,9 +284,113 @@ analyzeInput file text = pure $ case parseInput file text of
 forget :: [Text] -> IO Response
 forget names = do
   st <- readIORef stateRef
-  let gone d = maybe False ((`elem` names) . nameText) (nameOf d)
-  writeIORef stateRef (updateLets (filter (not . gone)) st)
+  writeIORef stateRef (hideNames True ((`elem` names) . keyText) st)
   pure ok
+
+-- * Cell modules
+
+isCellModule :: P.ModuleName -> Bool
+isCellModule (P.ModuleName n) = "PSCI.Cell" `T.isPrefixOf` n
+
+-- | A name a module exports, in its namespace (types and classes share one, so do values and
+-- data constructors).
+data Key = KValue Text | KType Text | KValueOp Text | KTypeOp Text
+  deriving (Eq, Ord)
+
+keyText :: Key -> Text
+keyText (KValue t) = t
+keyText (KType t) = t
+keyText (KValueOp t) = t
+keyText (KTypeOp t) = t
+
+refKeys :: P.DeclarationRef -> [Key]
+refKeys ref = case ref of
+  P.ValueRef _ i -> [KValue (P.runIdent i)]
+  P.TypeRef _ t cs -> KType (P.runProperName t) : map (KValue . P.runProperName) (fromMaybe [] cs)
+  P.TypeClassRef _ c -> [KType (P.runProperName c)]
+  P.ValueOpRef _ o -> [KValueOp (P.runOpName o)]
+  P.TypeOpRef _ o -> [KTypeOp (P.runOpName o)]
+  _ -> []
+
+-- | The ref that hides an export (a type with all its constructors).
+hidingRef :: P.DeclarationRef -> Maybe P.DeclarationRef
+hidingRef ref = case ref of
+  P.TypeRef ss t _ -> Just (P.TypeRef ss t Nothing)
+  P.TypeInstanceRef {} -> Nothing
+  P.ModuleRef {} -> Nothing
+  P.ReExportRef {} -> Nothing
+  _ -> Just ref
+
+-- | What a loaded module exports (re-exports unwrapped).
+exportsOf :: PSCiState -> P.ModuleName -> [P.DeclarationRef]
+exportsOf st mn = map unwrap (maybe [] P.efExports (lookup mn [ (P.efModuleName e, e) | e <- loadedExterns st ]))
+  where
+  unwrap (P.ReExportRef _ _ ref) = unwrap ref
+  unwrap ref = ref
+
+-- | Hide matching names in the session's unqualified imports, so that a cell's definition wins
+-- over older ones (`map = 3` makes `import Prelude` `import Prelude hiding (map)`). With
+-- cellsOnly, only in the imports of cell modules.
+hideNames :: Bool -> (Key -> Bool) -> PSCiState -> PSCiState
+hideNames cellsOnly gone st = updateImportedModules (map hide) st
+  where
+  matching mn = [ r | r <- exportsOf st mn, any gone (refKeys r) ]
+  hide im@(mn, ty, Nothing) | not cellsOnly || isCellModule mn = case (ty, matching mn) of
+    (_, []) -> im
+    (P.Implicit, rs) -> (mn, P.Hiding (hiding rs []), Nothing)
+    (P.Hiding old, rs) -> (mn, P.Hiding (old ++ hiding rs old), Nothing)
+    (P.Explicit refs, _) -> (mn, P.Explicit (filter (not . any gone . refKeys) refs), Nothing)
+  hide im = im
+  hiding rs old = nub [ r' | r <- rs, Just r' <- [hidingRef r], r' `notElem` old ]
+
+-- | Names the notebook's cells define that are still visible.
+cellNames :: PSCiState -> [Text]
+cellNames st = nub
+  [ keyText k | (mn, P.Hiding hidden, _) <- psciImportedModules st, isCellModule mn
+              , let gone = S.fromList (concatMap refKeys hidden)
+              , r <- exportsOf st mn, k <- refKeys r, k `S.notMember` gone ]
+
+-- | A declaration group as a new cell module, imported from now on.
+--
+-- An instance must live in the module of its class or of a type in its head: an instance for a
+-- type an earlier cell defines (an orphan here) is compiled together with that cell's
+-- declarations, as a new cell module that replaces it.
+defineCell :: PSCiState -> [P.Declaration] -> IO Response
+defineCell st ds = do
+  first <- compileCell st ds
+  case first of
+    Left errs | cells@(_ : _) <- orphanHomes errs -> do
+      merged <- compileCell st (concatMap cellDecls cells ++ ds)
+      either (pure . failed . errorsText) (cellDefined st) merged
+    Left errs -> pure (failed (errorsText errs))
+    Right x -> cellDefined st x
+  where
+  orphanHomes errs = nub
+    [ mn | e <- P.runMultipleErrors errs
+         , P.OrphanInstance _ _ homes _ <- [P.unwrapErrorMessage e]
+         , mn <- S.toList homes, isCellModule mn, mn `elem` [ m | (m, _, _) <- psciImportedModules st ] ]
+  cellDecls mn = concat
+    [ filter (not . isImport) decls | (P.Module _ _ mn' decls _, _) <- psciLoadedExterns st, mn' == mn ]
+  isImport P.ImportDeclaration {} = True
+  isImport _ = False
+
+compileCell :: PSCiState -> [P.Declaration] -> IO (Either P.MultipleErrors (P.Module, P.ExternsFile))
+compileCell st ds = do
+  n <- atomicModifyIORef' cellCounter (\i -> (i + 1, i + 1))
+  let mn = P.ModuleName ("PSCI.Cell" <> T.pack (show n))
+      m = P.Module P.nullSourceSpan [] mn (map importDecl (psciImportedModules st) ++ ds) Nothing
+  fmap ((m,) . fst) <$> runMake (rebuild (loadedExterns st) M.empty m)
+
+cellDefined :: PSCiState -> (P.Module, P.ExternsFile) -> IO Response
+cellDefined st (m, ext) = do
+      let mn = P.getModuleName m
+          new = S.fromList (concatMap refKeys (P.efExports ext))
+          st' = updateLoadedExterns (++ [(m, ext)])
+              . updateImportedModules ((mn, P.Hiding [], Nothing) :)
+              $ hideNames False (`S.member` new) st
+      writeIORef stateRef st'
+      js <- emitted mn
+      pure ok { rJs = Just (M.singleton (P.runModuleName mn) js), rCells = [P.runModuleName mn] }
 
 -- | Completions for the end of a line, with purs repl's completer (names in scope, modules,
 -- types, directives).
@@ -282,8 +400,7 @@ complete text = do
   (unused, cs) <- runReaderT (completion' (reverse text, "")) st
   -- purs repl's completer only knows loaded modules; add the notebook's own definitions
   let word = reverse (takeWhile (\c -> isAlphaNum c || c `elem` ("_'" :: String)) (reverse text))
-      own = [ T.unpack n | Just n <- map (fmap nameText . nameOf) (psciLetBindings st)
-                         , not (null word), T.pack word `T.isPrefixOf` n ]
+      own = [ T.unpack n | n <- cellNames st, not (null word), T.pack word `T.isPrefixOf` n ]
       start = if null cs then length text - length word else length unused
   pure ok { rCompletions = Just (start, nub (own <> map replacement cs)) }
 
@@ -298,8 +415,8 @@ runInput file withDeps text = case parseInput file text of
   go acc [] = pure acc
   go acc (c : cs) = do
     r <- command c
-    let acc' = acc { rOutput = rOutput acc <> rOutput r, rJs = maybe (rJs acc) Just (rJs r)
-                   , rMain = maybe (rMain acc) Just (rMain r)
+    let acc' = acc { rOutput = rOutput acc <> rOutput r, rJs = rJs r <> rJs acc
+                   , rMain = maybe (rMain acc) Just (rMain r), rCells = rCells acc <> rCells r
                    , rEffectful = rEffectful acc || rEffectful r }
     if rOk r then go acc' cs else pure acc' { rOk = False, rErrors = rErrors r }
 
@@ -320,14 +437,7 @@ command cmd = do
       let effectful = maybe False (\(ty, _, _) -> isEffectful ty)
             (M.lookup (P.mkQualified (P.Ident "it") (P.ModuleName "$PSCI")) (P.names env))
       pure ok { rJs = Just (M.singleton "$PSCI" js), rMain = Just "$main", rEffectful = effectful }
-    Decls ds -> do
-      -- unlike purs repl, a declaration replaces older ones of the same name (notebook cells
-      -- are re-run), e.g. both the signature and the equations of a redefined value
-      let new = S.fromList (mapMaybe nameOf ds)
-          replaced = filter (maybe True (`S.notMember` new) . nameOf)
-          st' = updateLets (\old -> replaced old ++ ds) st
-      withModule st' (createTemporaryModule False st' (P.Literal P.nullSourceSpan (P.ObjectLiteral []))) $
-        \_ -> writeIORef stateRef st' >> pure ok
+    Decls ds -> defineCell st ds
     Import im -> do
       let st' = updateImportedModules (im :) st
       withModule st' (createTemporaryModuleForImports st') $ \_ -> writeIORef stateRef st' >> pure ok
@@ -353,7 +463,7 @@ command cmd = do
         then ok { rOutput = [printModuleSignatures qual (psciEnvironment st)] }
         else failed ("Module '" <> T.unpack (P.runModuleName mn) <> "' is not valid.")
     ShowInfo QueryLoaded -> pure ok { rOutput = [unlines (sort [ T.unpack (P.runModuleName (P.getModuleName m)) | (m, _) <- psciLoadedExterns st ])] }
-    ShowInfo QueryImport -> pure ok { rOutput = [unlines (sort [ "import " <> T.unpack (P.runModuleName m) | (m, _, _) <- psciImportedModules st ])] }
+    ShowInfo QueryImport -> pure ok { rOutput = [unlines (sort [ "import " <> T.unpack (P.runModuleName m) | (m, _, _) <- psciImportedModules st, not (isCellModule m) ])] }
     ShowInfo QueryPrint -> let (m, i) = psciInteractivePrint st in
       pure ok { rOutput = [T.unpack (P.runModuleName m <> "." <> P.runIdent i) <> "\n"] }
     SetInteractivePrint new -> do

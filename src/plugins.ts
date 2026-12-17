@@ -11,6 +11,8 @@ export interface IReplResult {
   main?: string | null;
   log?: string;
   installed?: string[];
+  /** cell modules (PSCI.CellN) an input defined, to evaluate in this order */
+  cells?: string[];
   /** dependency analysis (repl-core/app-repl/Deps.hs), when asked for */
   deps?: {
     defines: string[];

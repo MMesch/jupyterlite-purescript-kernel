@@ -120,9 +120,8 @@ for (const { src, out } of outputs) {
   console.log(">>>", src.replace(/\n/g, "\n    "));
   for (const o of out) console.log("   ", JSON.stringify(o.text ?? o.data ?? o).slice(0, Number(process.env.OUTPUT_CHARS || 300)));
 }
-// canvases drawn inside output iframes (e.g. p5), and an optional screenshot of the last cells
-const canvases = await evaluate(`[...document.querySelectorAll(".jp-OutputArea iframe")]
-  .flatMap(f => [...(f.contentDocument?.querySelectorAll("canvas") ?? [])]).map(c => c.width + "x" + c.height)`);
+// canvases drawn into cell outputs (e.g. p5), and an optional screenshot of the last cells
+const canvases = await evaluate(`[...document.querySelectorAll(".jp-OutputArea canvas")].map(c => c.width + "x" + c.height)`);
 console.log("canvases in outputs:", JSON.stringify(canvases));
 if (process.env.SCREENSHOT) {
   await send("Emulation.setDeviceMetricsOverride", { width: 1000, height: 900, deviceScaleFactor: 1, mobile: false });

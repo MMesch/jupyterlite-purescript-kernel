@@ -5,6 +5,8 @@ module Circles (rings) where
 import Prelude
 
 import Effect (Effect)
+import Web.HTML.HTMLElement (HTMLElement)
+import Web.HTML.HTMLElement (HTMLElement)
 
--- draw n concentric rings with p5 (see Circles.js)
-foreign import rings :: Int -> Effect Unit
+-- draw n concentric rings with p5 into an element (see Circles.js)
+foreign import rings :: HTMLElement -> Int -> Effect Unit

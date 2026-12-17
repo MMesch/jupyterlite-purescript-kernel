@@ -1,12 +1,14 @@
 // The PureScript kernel: cells go to purs-repl-core.wasm (purs repl's core, kept alive in a
-// worker); the JS it emits for an expression runs in the cell's output (runner.ts).
+// worker); the JS it emits runs in the session's runtime (runtime.ts), where each definition
+// cell's module is evaluated once; expressions draw into their cell's output (runner.ts).
 import type { KernelMessage } from '@jupyterlab/services';
 import { PathExt } from '@jupyterlab/coreutils';
 import { BaseKernel, type IKernel } from '@jupyterlite/services';
 
 import { formatCompileError, summarizeCompileError } from './errors';
 import type { IInputContext, IKernelHost, IKernelPlugin, IReplResult, KernelPluginFactory } from './plugins';
-import { RUN_MIME, runs, type IRunPayload } from './runner';
+import { RUN_MIME, mapStack, runs } from './runner';
+import { Runtime, type Modules } from './runtime';
 
 export interface IPureScriptKernelOptions extends IKernel.IOptions {
   /** URL of the directory with worker.js, purs-repl-core.wasm, bundle.json and output/ */
@@ -25,8 +27,6 @@ export interface IFileAccess {
   stat(path: string): Promise<{ type: 'file' | 'directory'; entries: string[] } | undefined>;
 }
 
-type Modules = IRunPayload['modules'];
-
 const VERSION = '0.15.17';
 
 const HELP = `PureScript kernel (purs ${VERSION} compiled to WebAssembly)
@@ -34,6 +34,11 @@ const HELP = `PureScript kernel (purs ${VERSION} compiled to WebAssembly)
 Cells work like \`purs repl\`: imports and declarations are kept, an expression is evaluated
 (Effect values are run, other values are shown with Show). purs repl's directives work too:
   :type EXPR   :kind TYPE   :browse MODULE   :show import   :show loaded   :clear
+
+Values are computed once: a cell's definitions are evaluated when it runs and reused by later
+cells (also state, e.g. a Ref). A redefinition is used from then on; code defined earlier keeps
+what it was built with (like ghci). Code that shows something (DOM, p5, Halogen) draws into
+the cell's output: \`import Kernel.Output (element)\`, then \`el <- element\` when the cell starts.
 
 Module cells: a cell starting with \`module Name where\` is compiled as a module; import it
 in other cells. Its JavaScript (for \`foreign import\`s) goes into a cell starting with
@@ -59,6 +64,10 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
   /** emitted JS of installed packages and module cells (not in the static core output) */
   private _installed: Modules = {};
   private _moduleJs: Modules = {};
+  /** emitted JS of the notebook's cell modules (PSCI.CellN) and the last expression ($PSCI) */
+  private _cellJs: Modules = {};
+  /** where compiled cells run (one hidden page per session) */
+  private _runtime: Runtime;
   /** module cells and their foreign JS, by module name */
   private _moduleSrc: Record<string, string> = {};
   private _foreign: Record<string, string> = {};
@@ -78,6 +87,7 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     this._ready = this._call({ type: 'init' }).then(r => {
       if (!r.ok) throw new Error(`PureScript compiler failed to start: ${r.log}`);
     });
+    this._runtime = new Runtime(new URL('output/', this._assetsUrl).href);
     this._plugins = (options.plugins ?? []).map(create => create(this));
     this._files = options.files;
   }
@@ -98,6 +108,7 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
   dispose(): void {
     if (this.isDisposed) return;
     this._worker.terminate();
+    this._runtime.dispose();
     super.dispose();
   }
 
@@ -196,8 +207,8 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     const r: IReplResult = await this._call({ type: 'input', text, file, deps });
     if (r.output) this.stream({ name: 'stdout', text: r.output });
     const reply = !r.ok ? this._compileError(r.errors ?? r.log ?? 'error')
-      : !r.js || !r.main ? this._ok()
-      : await this._run({ ...this._installed, ...this._moduleJs, ...r.js }, '$PSCI', r.main);
+      : r.cells?.length || r.main ? await this._run(r)
+      : this._ok();
     await this._after(ctx, r);
     return reply;
   }
@@ -306,37 +317,39 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     return this._text(`installed ${fetched.installed.join(', ')} in ${secs} s\n`);
   }
 
-  /** Publish the run output and wait until the iframe reports that the Effect finished. */
-  private async _run(modules: Modules, main: string, fn: string): Promise<KernelMessage.IExecuteReplyMsg['content']> {
-    const runId = `${this.id}-${this.executionCount}-${Math.random().toString(36).slice(2)}`;
-    const payload: IRunPayload = {
+  /** Evaluate the input's new cell modules and run its expression, if any. */
+  private async _run(r: IReplResult): Promise<KernelMessage.IExecuteReplyMsg['content']> {
+    Object.assign(this._cellJs, r.js ?? {});
+    const modules = { ...this._installed, ...this._moduleJs, ...this._cellJs };
+    // definitions alone show nothing; Kernel.Output.element gets a detached element there
+    const output = r.main ? await this._outputElement() : document.createElement('div');
+    const error = await this._runtime.run({
       modules,
-      core: new URL('output/', this._assetsUrl).href,
       imports: this._imports,
-      main,
-      fn
-    };
-    const error = await new Promise<string | undefined>(resolve => {
-      runs.set(runId, {
-        payload,
-        log: (text, name) => this.stream({ name, text }),
-        done: resolve
-      });
-      this.displayData({
-        data: { [RUN_MIME]: { runId }, 'text/plain': '' },
-        metadata: {},
-        transient: {}
-      });
-      // if no renderer picks the output up (e.g. a console without our renderer), give up
-      setTimeout(() => {
-        if (runs.delete(runId)) resolve('the output was not rendered, so the code did not run');
-      }, 60_000);
+      cells: r.cells ?? [],
+      main: r.main ? { module: '$PSCI', fn: r.main } : undefined,
+      output,
+      log: (text, name) => this.stream({ name, text })
     });
     if (!error) return this._ok();
+    const mapped = mapStack(error, modules);
     // the first line (e.g. "Error: too big") as summary, the stack (with cell positions) below
-    const evalue = error.split('\n', 1)[0];
-    this.publishExecuteError({ ename: 'RuntimeError', evalue, traceback: [error] });
-    return { status: 'error', execution_count: this.executionCount, ename: 'RuntimeError', evalue, traceback: [error] };
+    const evalue = mapped.split('\n', 1)[0];
+    this.publishExecuteError({ ename: 'RuntimeError', evalue, traceback: [mapped] });
+    return { status: 'error', execution_count: this.executionCount, ename: 'RuntimeError', evalue, traceback: [mapped] };
+  }
+
+  /** An element in the cell's output: publish a RUN_MIME output and wait for its renderer. */
+  private _outputElement(): Promise<HTMLElement> {
+    const runId = `${this.id}-${this.executionCount}-${Math.random().toString(36).slice(2)}`;
+    return new Promise(resolve => {
+      runs.set(runId, resolve);
+      this.displayData({ data: { [RUN_MIME]: { runId }, 'text/plain': '' }, metadata: {}, transient: {} });
+      // no renderer picks it up (e.g. a console without ours): run without a visible output
+      setTimeout(() => {
+        if (runs.delete(runId)) resolve(document.createElement('div'));
+      }, 5000);
+    });
   }
 
   private _ok(): KernelMessage.IExecuteReplyMsg['content'] {

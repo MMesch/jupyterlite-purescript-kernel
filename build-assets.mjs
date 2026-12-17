@@ -16,8 +16,10 @@ const PACKAGE_SET = '87.0.0';
 const PACKAGES = [
   'prelude', 'console', 'effect', 'psci-support', 'arrays', 'ordered-collections', 'strings',
   'lists', 'maybe', 'either', 'tuples', 'transformers', 'foldable-traversable', 'integers',
-  'numbers', 'refs', 'random',
+  'numbers', 'refs', 'random', 'web-html',
 ];
+// the kernel's own modules (Kernel.Output), compiled with the core set
+const KERNEL_LIB = join(here, 'kernel-lib');
 // purs 0.15.17 REPL core, built with a GMP-free GHC (repl-core/build.sh)
 const PURS_WASM = join(here, 'repl-core/build/purs-repl-core.wasm');
 const OUT = '.psci_modules';  // purs repl's output directory
@@ -39,7 +41,9 @@ if (!existsSync(join(assets, 'bundle.json'))) {
     }
   }
   console.error(`fetched ${todo.size} packages from package set ${PACKAGE_SET}`);
-  const sources = walk(join(assets, 'pkgs')).filter(p => p.includes('/src/') && /\.(purs|js)$/.test(p));
+  cpSync(join(KERNEL_LIB, 'src'), join(assets, 'kernel/src'), { recursive: true });
+  const sources = [...walk(join(assets, 'pkgs')), ...walk(join(assets, 'kernel'))]
+    .filter(p => p.includes('/src/') && /\.(purs|js)$/.test(p));
   const purs = sources.filter(p => p.endsWith('.purs')).map(p => relative(assets, p)).sort();
   const t0 = Date.now();
   // the REPL core's 'load' is a full make; externs must come from the same compiler version
@@ -87,6 +91,7 @@ cpSync(join(assets, 'pkgs'), join(target, 'pkgs'), {
   recursive: true,
   filter: src => statSync(src).isDirectory() || /\/src\/.*\.(purs|js)$/.test(src),
 });
+cpSync(join(assets, 'kernel'), join(target, 'kernel'), { recursive: true });
 
 // Third-party notices for what is shipped in static/purs: the compiler wasm (its licences are
 // collected by repl-core/licenses.mjs when it is built), the PureScript packages of the core set
