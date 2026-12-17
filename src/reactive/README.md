@@ -30,6 +30,8 @@ Cells enter the graph when they run in reactive mode (run all cells once after `
 | `repl-core/app-repl/Deps.hs` | defined/used names, imports, instances (from the AST) and Effect detection (from the compiled type); only computed when a request asks for it |
 | `graph.ts` | the dependency graph: conflicts, cycles, affected cells in order (pure, unit-tested: `test/graph.test.mjs`) |
 | `kernel.ts` | kernel plugin (`src/plugins.ts`): `%reactive`, checks before a cell compiles, propagation after it ran, deleted cells; talks to the frontend over the comm `purescript.reactive` |
+| `view.ts` | the dependency view's edges (names; effects through shared handles) and layout (pure, unit-tested: `test/view.test.mjs`) |
+| `depsview.ts` | the dependency view (`%deps on`): the line under each cell, highlighting, the side panel graph |
 | `frontend.ts` | JupyterLab plugin `jupyterlite-purescript-kernel:reactive`: opens the comm, re-runs cells, marks stale ones, keeps the mode in the notebook metadata |
 
 Off (the default) it costs nothing measurable: the kernel plugin's hooks return immediately and

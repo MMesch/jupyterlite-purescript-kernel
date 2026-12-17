@@ -41,7 +41,7 @@
 --                                       compile a whole module (a notebook "module cell")
 --
 -- Response: {"ok":bool, "output":"...", "errors":"..."|null, "js":{module:{file:text}}|null,
---            "main":"$main"|null, "deps":{defines, uses, imports, instances, effectful}|null,
+--            "main":"$main"|null, "deps":{defines, uses, imports, instances, effectful, handles}|null,
 --            "steps":[what the kernel does with the input's modules, in order:
 --                     {"cell":"PSCI.Cell3"} evaluate a cell module, or
 --                     {"bind":{"action":"PSCI.Cell4","aff":bool,"cell":"PSCI.Cell5","name":"x"}}
@@ -115,6 +115,8 @@ data Response = Response
   , rDeps :: Maybe Analysis
   -- | an expression's value is an Effect/Aff (known after compiling)
   , rEffectful :: Bool
+  -- | names the input defined whose values are handles to mutable things (dependency analysis)
+  , rHandles :: [Text]
   -- | completions: start of the word in the text, and the candidates
   , rCompletions :: Maybe (Int, [String])
   -- | modules loaded by "load", in dependency order
@@ -133,17 +135,17 @@ instance A.ToJSON Step where
     ["bind" .= A.object ["action" .= P.runModuleName act, "aff" .= aff, "cell" .= P.runModuleName cell, "name" .= name]]
 
 ok :: Response
-ok = Response True [] Nothing Nothing Nothing Nothing False Nothing Nothing []
+ok = Response True [] Nothing Nothing Nothing Nothing False [] Nothing Nothing []
 
 failed :: String -> Response
-failed e = Response False [] (Just e) Nothing Nothing Nothing False Nothing Nothing []
+failed e = Response False [] (Just e) Nothing Nothing Nothing False [] Nothing Nothing []
 
 instance A.ToJSON Response where
   toJSON r = A.object
     [ "ok" .= rOk r, "output" .= concat (rOutput r), "errors" .= rErrors r
     , "js" .= rJs r, "main" .= rMain r
     , "deps" .= fmap (\a -> case A.toJSON a of
-        A.Object o -> A.Object (o <> ("effectful" A..= rEffectful r))
+        A.Object o -> A.Object (o <> ("effectful" A..= rEffectful r) <> ("handles" A..= rHandles r))
         v -> v) (rDeps r)
     , "completions" .= fmap (\(start, ms) -> A.object ["start" .= start, "matches" .= ms]) (rCompletions r)
     , "modules" .= rModules r, "steps" .= rSteps r ]
@@ -519,6 +521,35 @@ defineBind st ident expr
         Nothing -> Left "Could not find the action's type"
         Just ty -> Right ((act, actExt), ty, actionResult ty)
 
+-- | Values of these cell modules that are handles: their type is an opaque foreign type (a
+-- `foreign import data`, e.g. Ref, STRef, Python, HTMLElement) other than Effect and Aff.
+-- Effectful cells that use the same handle depend on each other's effects.
+handlesOf :: PSCiState -> [P.ModuleName] -> [Text]
+handlesOf st mns =
+  [ P.runIdent i | e <- loadedExterns st, P.efModuleName e `elem` mns, P.EDValue i ty <- P.efDeclarations e, isHandle ty ]
+  where
+  isHandle ty = case headConstructor ty of
+    Just (P.Qualified (P.ByModuleName m) t)
+      | not (isPrim m)
+      , (P.runModuleName m, P.runProperName t) `notElem` [("Effect", "Effect"), ("Effect.Aff", "Aff")] ->
+          or [ True | e <- loadedExterns st, P.efModuleName e == m
+                    , P.EDType n _ (P.ExternData _) <- P.efDeclarations e, n == t ]
+    _ -> False
+  isPrim m = P.runModuleName m == "Prim" || "Prim." `T.isPrefixOf` P.runModuleName m
+  headConstructor ty = case ty of
+    P.ForAll _ _ _ _ inner _ -> headConstructor inner
+    P.ConstrainedType _ _ inner -> headConstructor inner
+    P.TypeApp _ f _ -> headConstructor f
+    P.KindApp _ f _ -> headConstructor f
+    P.TypeConstructor _ q -> Just q
+    _ -> Nothing
+
+stepModules :: [Step] -> [P.ModuleName]
+stepModules = map module'
+  where
+  module' (StepCell mn) = mn
+  module' (StepBind _ _ mn _) = mn
+
 -- | The result type of an Effect or Aff (with the action's type variables), and whether it is
 -- an Aff.
 actionResult :: P.SourceType -> Maybe (Bool, P.SourceType)
@@ -567,7 +598,11 @@ runInput file withDeps text = case parseInput file text of
   Left e -> pure (failed e)
   Right cmds -> do
     r <- go ok cmds
-    pure $ if withDeps then r { rDeps = Just (analyze (map asCommand cmds)) } else r
+    if withDeps
+      then do
+        st <- readIORef stateRef
+        pure r { rDeps = Just (analyze (map asCommand cmds)), rHandles = handlesOf st (stepModules (rSteps r)) }
+      else pure r
   where
   go acc [] = pure acc
   go acc (c : cs) = do

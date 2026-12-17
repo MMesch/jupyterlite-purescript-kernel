@@ -45,6 +45,7 @@ imported by other cells; `%%js Name` gives it a foreign module (for `foreign imp
 | `%install-python PKG ...` | install Python packages from emscripten-forge (e.g. numpy) |
 | `%reset` | forget imports and declarations (`:clear`) |
 | `%reactive on\|off\|status` | reactive mode (see below) |
+| `%deps on\|off\|status` | dependency view (see below; also the command "Show PureScript Cell Dependencies") |
 | `%help` | help |
 
 JS interop example (p5, drawn into the cell's output, which `Kernel.Output.element` returns):
@@ -136,6 +137,27 @@ stats <- (Py.evalAs py "{'mean': float(np.mean(xs)), 'n': len(xs)}" :: Effect { 
 - The interpreter belongs to the kernel session: a restart starts a new one, and each notebook has
   its own. Downloaded packages are cached by the browser, so later starts are faster (cold: ~3 s
   for Python, ~3 s for numpy).
+
+## Dependency view
+
+`%deps on` (or the command palette: "Show PureScript Cell Dependencies") shows how cells depend
+on each other; the setting is saved in the notebook. Run the cells once so their dependencies
+are known.
+
+- Under each cell: what it uses and from which cell (`uses counter ← [3]`), which cells use it
+  (`used by [5] [8]`), effect order (`⚡ counter after [5]`). Cell numbers are links.
+- Selecting a cell highlights the cells it depends on (blue) and the cells that depend on it
+  (green).
+- The side panel draws the graph: groups of connected cells from top to bottom, ⚡ for effects,
+  dashed edges for effect dependencies; clicking a node selects the cell.
+
+Names alone miss effects: after `counter <- Ref.new 0`, the cells `Ref.modify (_ + 1) counter`
+and `Ref.read counter` both only use `counter`, but the second depends on the first's effect.
+The compiler marks *handles*, values of an opaque foreign type (`Ref`, `STRef`, `Python`, DOM
+elements, ...); effectful cells that touch the same handle, directly or through a definition that
+uses it (`tick = Ref.modify_ (_ + 1) counter`), are linked in notebook order (dashed edges).
+Effects without a shared name (console, network, global JS state) cannot be seen; those cells are
+only marked ⚡.
 
 ## Modules in files
 

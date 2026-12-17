@@ -16,6 +16,8 @@ export interface ICellDeps {
   imports: string[];
   instances: boolean;
   effectful: boolean;
+  /** names it defines whose values are handles (Ref, Python, ...): see view.ts */
+  handles?: string[];
 }
 
 interface INode extends ICellDeps {
@@ -35,6 +37,11 @@ export class DependencyGraph {
 
   get size(): number {
     return this._nodes.size;
+  }
+
+  /** All cells (for the dependency view). */
+  cells(): (ICellDeps & { id: string })[] {
+    return [...this._nodes.values()].map(({ seq: _, ...cell }) => cell);
   }
 
   has(id: string): boolean {

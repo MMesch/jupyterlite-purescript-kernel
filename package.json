@@ -35,6 +35,7 @@
   },
   "dependencies": {
     "@jupyterlab/application": "~4.6.0",
+    "@jupyterlab/apputils": "~4.6.0",
     "@jupyterlab/cells": "~4.6.0",
     "@jupyterlab/coreutils": "~6.6.0",
     "@jupyterlab/notebook": "~4.6.0",

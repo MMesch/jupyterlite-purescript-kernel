@@ -1,9 +1,11 @@
-// Kernel side of reactive notebooks (a kernel plugin, see src/plugins.ts). Off until
-// `%reactive on` or a notebook saved in reactive mode connects; while off, every hook returns
-// right away and the REPL core is not asked for dependency analysis.
+// Kernel side of reactive notebooks and of the dependency view (a kernel plugin, see
+// src/plugins.ts). Reactive mode is off until `%reactive on` or a notebook saved in reactive mode
+// connects; the dependency view (`%deps on`) only shows the graph. While both are off, every hook
+// returns right away and the REPL core is not asked for dependency analysis.
 //
 // The frontend (frontend.ts) opens a comm COMM_TARGET; over it the kernel asks for cells to be
-// re-run (pure ones, in dependency order) or marked stale (Effect/Aff ones, deleted inputs).
+// re-run (pure ones, in dependency order) or marked stale (Effect/Aff ones, deleted inputs), and
+// sends the graph for the view.
 import type { IInputContext, IKernelHost, IKernelPlugin, IReplResult } from '../plugins';
 import { DependencyGraph, type ICellDeps } from './graph';
 
@@ -14,9 +16,14 @@ export const PROPAGATE = 'purescriptReactive';
 /** Messages from the kernel to the frontend. */
 export type ReactiveMessage =
   | { type: 'mode'; enabled: boolean }
-  | { type: 'propagate'; run: string[]; stale: string[] };
+  | { type: 'propagate'; run: string[]; stale: string[] }
+  | { type: 'view'; on: boolean }
+  | { type: 'graph'; cells: (ICellDeps & { id: string })[] };
 
-const NO_DEPS: ICellDeps = { defines: [], uses: [], imports: [], instances: false, effectful: false };
+/** Messages from the frontend to the kernel. */
+export type FrontendMessage = { type: 'view'; on: boolean };
+
+const NO_DEPS: ICellDeps = { defines: [], uses: [], imports: [], instances: false, effectful: false, handles: [] };
 
 export function reactiveKernelPlugin(host: IKernelHost): IKernelPlugin {
   return new ReactiveKernel(host);
@@ -25,6 +32,7 @@ export function reactiveKernelPlugin(host: IKernelHost): IKernelPlugin {
 class ReactiveKernel implements IKernelPlugin {
   readonly commTarget = COMM_TARGET;
   private _enabled = false;
+  private _view = false;
   private _commId: string | undefined;
   private _graph = new DependencyGraph();
   /** each cell's imports, to tell whether a re-run changed them */
@@ -32,21 +40,37 @@ class ReactiveKernel implements IKernelPlugin {
 
   constructor(private _host: IKernelHost) {}
 
+  /** the graph is kept while reactive mode or the view is on */
+  private get _tracking(): boolean {
+    return this._enabled || this._view;
+  }
+
   get wantsDeps(): boolean {
-    return this._enabled;
+    return this._tracking;
   }
 
   async magic(line: string): Promise<{ text?: string; error?: string } | undefined> {
-    const m = line.match(/^%reactive(?:\s+(\S+))?$/);
+    const m = line.match(/^%(reactive|deps)(?:\s+(\S+))?$/);
     if (!m) return undefined;
-    const arg = m[1] ?? 'status';
+    const [, which, arg = 'status'] = m;
+    const on = which === 'reactive' ? this._enabled : this._view;
     if (arg === 'status') {
       const frontend = this._commId ? '' : ' (the reactive frontend plugin is not connected)';
-      return { text: `reactive mode is ${this._enabled ? 'on' : 'off'}${frontend}\n` };
+      return { text: `${which === 'reactive' ? 'reactive mode' : 'dependency view'} is ${on ? 'on' : 'off'}${frontend}\n` };
     }
-    if (arg !== 'on' && arg !== 'off') return { error: 'usage: %reactive on|off|status' };
+    if (arg !== 'on' && arg !== 'off') return { error: `usage: %${which} on|off|status` };
     if (!this._commId) {
-      return { error: 'reactive mode needs the reactive frontend plugin, which is disabled or not loaded' };
+      return { error: `%${which} needs the reactive frontend plugin, which is disabled or not loaded` };
+    }
+    if (which === 'deps') {
+      this._setView(arg === 'on');
+      this._send({ type: 'view', on: this._view });
+      return {
+        text: this._view
+          ? 'dependency view on: cells show what they use and what uses them (run each cell once);\n' +
+            'the graph is in the side panel. Dashed edges: effects through a shared handle (a Ref, ...)\n'
+          : 'dependency view off\n'
+      };
     }
     this._setEnabled(arg === 'on');
     this._send({ type: 'mode', enabled: this._enabled });
@@ -60,8 +84,19 @@ class ReactiveKernel implements IKernelPlugin {
 
   commOpen(commId: string, data: unknown): void {
     this._commId = commId;
-    // a notebook saved in reactive mode switches it on when it connects
-    if ((data as { enabled?: boolean } | undefined)?.enabled) this._setEnabled(true);
+    // a notebook saved in reactive mode / with the view switches them on when it connects
+    const saved = (data ?? {}) as { enabled?: boolean; view?: boolean };
+    if (saved.enabled) this._setEnabled(true);
+    if (saved.view) this._setView(true);
+  }
+
+  commMsg(commId: string, data: unknown): void {
+    if (commId !== this._commId) return;
+    const msg = data as FrontendMessage;
+    if (msg?.type === 'view') {
+      this._setView(msg.on);
+      this._send({ type: 'view', on: this._view });
+    }
   }
 
   commClose(commId: string): void {
@@ -69,9 +104,9 @@ class ReactiveKernel implements IKernelPlugin {
   }
 
   async beforeInput(ctx: IInputContext): Promise<string | undefined> {
-    if (!this._enabled || !ctx.cellId) return undefined;
+    if (!this._tracking || !ctx.cellId) return undefined;
     await this._forgetDeleted(ctx);
-    if (ctx.kind === 'module') return undefined;
+    if (!this._enabled || ctx.kind === 'module') return undefined;
     const analysis: IReplResult = await this._host.call({ type: 'analyze', text: ctx.text, file: ctx.file });
     if (!analysis.ok || !analysis.deps) return undefined;  // the compile reports parse errors
     const conflicts = this._graph.conflicts(ctx.cellId, analysis.deps.defines);
@@ -89,7 +124,7 @@ class ReactiveKernel implements IKernelPlugin {
   }
 
   async afterInput(ctx: IInputContext, result: IReplResult): Promise<void> {
-    if (!this._enabled || !ctx.cellId || !result.ok) return;
+    if (!this._tracking || !ctx.cellId || !result.ok) return;
     const id = ctx.cellId;
     const deps: ICellDeps = ctx.kind === 'module' ? NO_DEPS : { ...NO_DEPS, ...(result.deps ?? {}) };
     const known = this._graph.has(id);
@@ -97,6 +132,8 @@ class ReactiveKernel implements IKernelPlugin {
     const imports = [...deps.imports].sort().join(',');
     const importsChanged = known && (this._imports.get(id) ?? '') !== imports;
     this._imports.set(id, imports);
+    this._sendGraph();
+    if (!this._enabled) return;
     // a re-run the frontend makes for a propagation: the plan already covers its dependents
     if (ctx.metadata[PROPAGATE]) return;
     // a module cell changes what importing cells mean, like changed imports or instances
@@ -111,28 +148,51 @@ class ReactiveKernel implements IKernelPlugin {
     });
   }
 
-  /** Cells deleted since the last execution: drop their definitions, mark dependents stale. */
+  /**
+   * Cells deleted since the last execution leave the graph; in reactive mode their definitions
+   * are dropped and their dependents marked stale.
+   */
   private async _forgetDeleted(ctx: IInputContext): Promise<void> {
     const deleted = ctx.metadata.deletedCells;
     if (!Array.isArray(deleted)) return;
     const stale = new Set<string>();
+    let changed = false;
     for (const id of deleted) {
       if (typeof id !== 'string' || !this._graph.has(id)) continue;
+      const users = this._graph.affected(id, this._graph.deps(id)?.defines ?? []);
       const names = this._graph.remove(id);
       this._imports.delete(id);
+      changed = true;
+      if (!this._enabled) continue;
       if (names.length) await this._host.call({ type: 'forget', names });
-      for (const cell of this._graph.affected(id, names)) stale.add(cell);
+      for (const cell of users) stale.add(cell);
     }
+    if (changed) this._sendGraph();
     if (stale.size) this._send({ type: 'propagate', run: [], stale: [...stale] });
   }
 
   private _setEnabled(enabled: boolean): void {
     if (enabled === this._enabled) return;
     this._enabled = enabled;
-    if (!enabled) {
-      this._graph = new DependencyGraph();
-      this._imports.clear();
-    }
+    this._resetIfIdle();
+  }
+
+  private _setView(on: boolean): void {
+    if (on === this._view) return;
+    this._view = on;
+    this._resetIfIdle();
+    if (on) this._sendGraph();
+  }
+
+  /** forget the graph when nothing needs it any more */
+  private _resetIfIdle(): void {
+    if (this._tracking) return;
+    this._graph = new DependencyGraph();
+    this._imports.clear();
+  }
+
+  private _sendGraph(): void {
+    if (this._view) this._send({ type: 'graph', cells: this._graph.cells() });
   }
 
   private _send(msg: ReactiveMessage): void {

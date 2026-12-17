@@ -56,6 +56,9 @@ Magics (first line of a cell):
                         run in the session's Python; Kernel.Python reaches the same one
   %install-python PKG   install Python packages from emscripten-forge (e.g. numpy)
   %reset                forget imports and declarations (= :clear)
+  %deps on|off          show what each cell uses and what uses it (also effects through
+                        shared handles like a Ref), and a graph in the side panel
+  %reactive on|off      reactive notebook: changing a cell re-runs the cells depending on it
   %help                 this text
 `;
 

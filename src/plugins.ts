@@ -22,6 +22,7 @@ export interface IReplResult {
     imports: string[];
     instances: boolean;
     effectful: boolean;
+    handles?: string[];
   } | null;
 }
 
