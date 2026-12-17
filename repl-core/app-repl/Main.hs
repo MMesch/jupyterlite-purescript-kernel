@@ -53,7 +53,8 @@ module Main (main) where
 import Prelude
 
 import Control.Exception (SomeException, displayException, try)
-import Control.Monad (forM)
+import Control.Monad (foldM, forM)
+import Control.Monad.IO.Class (liftIO)
 import Data.Aeson ((.:), (.:?), (.=))
 import Data.Aeson qualified as A
 import Data.Aeson.Types qualified as A
@@ -61,7 +62,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Bifunctor (bimap)
 import Data.Char (isAlphaNum)
-import Data.List (nub)
+import Data.List (isPrefixOf, nub)
 import Data.List (foldl', sort)
 import Data.List.NonEmpty qualified as NE
 import Data.Map qualified as M
@@ -71,7 +72,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Control.Monad.Trans.State.Strict (StateT, runStateT)
 import Control.Monad.Trans.Except (ExceptT, runExceptT)
-import Control.Monad.Writer.Strict (Writer, runWriter)
+import Control.Monad.Writer.Strict (Writer, runWriter, runWriterT)
 import Language.PureScript qualified as P
 import Language.PureScript.CST qualified as CST
 import Language.PureScript.CST.Monad qualified as CSTM
@@ -194,6 +195,7 @@ loadModules files = do
     Right parsed -> do
       let filePathMap = M.fromList [ (P.getModuleName (CST.resPartial pm), Right fp) | (fp, pm) <- parsed ]
       fs <- P.inferForeignModules filePathMap
+      resetNamesEnv
       r <- runMake (P.make (actions filePathMap fs) (map snd parsed))
       case r of
         Left errs -> pure (failed (errorsText errs))
@@ -204,7 +206,7 @@ loadModules files = do
           st <- readIORef stateRef
           let names = M.keysSet byName
               kept = filter (\(m, _) -> P.getModuleName m `S.notMember` names) (psciLoadedExterns st)
-          writeIORef stateRef (updateLoadedExterns (const (loaded ++ kept)) st)
+          writeIORef stateRef (withLoaded (const (loaded ++ kept)) st)
           pure ok { rOutput = ["loaded " <> show (length externs) <> " modules\n"]
                   , rModules = Just (map (P.runModuleName . P.efModuleName) externs) }
 
@@ -222,21 +224,49 @@ loadExterns names = do
       missing@(_ : _) -> pure (failed ("no usable externs for " <> T.unpack (T.intercalate ", " missing)))
       [] -> do
         let stub n = P.Module P.nullSourceSpan [] (P.ModuleName n) [] Nothing
+        resetNamesEnv
         st <- readIORef stateRef
         let loaded = [ (stub n, e) | (n, Just e) <- found ]
             names' = S.fromList names
             kept = filter (\(m, _) -> P.runModuleName (P.getModuleName m) `S.notMember` names') (psciLoadedExterns st)
-        writeIORef stateRef (updateLoadedExterns (const (loaded ++ kept)) st)
+        writeIORef stateRef (withLoaded (const (loaded ++ kept)) st)
         pure ok { rOutput = ["loaded " <> show (length loaded) <> " modules\n"] }
 
 loadedExterns :: PSCiState -> [P.ExternsFile]
 loadedExterns = map snd . psciLoadedExterns
 
--- | Rebuild one module against the loaded externs (purs repl's 'rebuild').
+-- | Rebuild one module against the loaded externs (purs repl's 'rebuild'). The type environment
+-- is lazy: only :kind needs it (types of values come from the module's externs, 'valueType').
 rebuild :: [P.ExternsFile] -> M.Map P.ModuleName FilePath -> P.Module -> P.Make (P.ExternsFile, P.Environment)
 rebuild externs foreigns m = do
-  ext <- P.rebuildModule (actions (M.singleton (P.getModuleName m) (Left P.RebuildAlways)) foreigns) externs m
+  env <- namesEnv externs
+  ext <- P.rebuildModule' (actions (M.singleton (P.getModuleName m) (Left P.RebuildAlways)) foreigns) env externs m
   pure (ext, foldl' (flip P.applyExternsFileToEnvironment) P.initEnvironment (externs ++ [ext]))
+
+-- | The name environment of the loaded externs. rebuildModule computes it from all of them for
+-- every input; it is kept here and extended when modules are appended (cells). Loads and module
+-- cells, which replace modules, start it again ('resetNamesEnv').
+{-# NOINLINE namesEnvRef #-}
+namesEnvRef :: IORef ([P.ModuleName], P.Env)
+namesEnvRef = unsafePerformIO (newIORef ([], P.primEnv))
+
+resetNamesEnv :: IO ()
+resetNamesEnv = writeIORef namesEnvRef ([], P.primEnv)
+
+namesEnv :: [P.ExternsFile] -> P.Make P.Env
+namesEnv externs = do
+  (known, env) <- liftIO (readIORef namesEnvRef)
+  let names = map P.efModuleName externs
+      (base, new) = if known `isPrefixOf` names then (env, drop (length known) externs) else (P.primEnv, externs)
+  env' <- fmap fst . runWriterT $ foldM P.externsEnv base new
+  liftIO (writeIORef namesEnvRef (names, env'))
+  pure env'
+
+-- | The type of a value a compiled module defines (e.g. `it`), from its externs.
+valueType :: P.ExternsFile -> Text -> Maybe P.SourceType
+valueType ext name = case [ ty | P.EDValue i ty <- P.efDeclarations ext, P.runIdent i == name ] of
+  ty : _ -> Just ty
+  [] -> Nothing
 
 -- | Emitted JS of a module in modulesDir.
 emitted :: P.ModuleName -> IO (M.Map Text Text)
@@ -258,11 +288,12 @@ compileModule file foreignFile = do
       let mn = P.getModuleName m
           others = filter (\(m', _) -> P.getModuleName m' /= mn) (psciLoadedExterns st)
           foreigns = maybe M.empty (M.singleton mn) foreignFile
+      resetNamesEnv
       r <- runMake (rebuild (map snd others) foreigns m)
       case r of
         Left errs -> pure (failed (errorsText errs))
         Right (ext, _) -> do
-          writeIORef stateRef (updateLoadedExterns (const (others ++ [(m, ext)])) st)
+          writeIORef stateRef (withLoaded (const (others ++ [(m, ext)])) st)
           js <- emitted mn
           pure ok { rJs = Just (M.singleton (P.runModuleName mn) js) }
 
@@ -321,6 +352,22 @@ forget names = do
   writeIORef stateRef (hideNames True ((`elem` names) . keyText) st)
   pure ok
 
+-- * Session state
+--
+-- purs repl's updateImportedModules and updateLoadedExterns recompute the import/export
+-- environment of all loaded modules on every change (~0.4 s each with the core set). Only
+-- completion uses it, so these set the fields and leave it to be computed when it is asked for.
+
+withImports :: ([ImportedModule] -> [ImportedModule]) -> PSCiState -> PSCiState
+withImports f (PSCiState i l x p is es) = lazyImportExports (PSCiState (f i) l x p is es)
+
+withLoaded :: ([(P.Module, P.ExternsFile)] -> [(P.Module, P.ExternsFile)]) -> PSCiState -> PSCiState
+withLoaded f (PSCiState i l x p is es) = lazyImportExports (PSCiState i l (f x) p is es)
+
+lazyImportExports :: PSCiState -> PSCiState
+lazyImportExports st@(PSCiState i l x p _ _) =
+  let full = updateImportExports st in PSCiState i l x p (psciImports full) (psciExports full)
+
 -- * Cell modules
 
 isCellModule :: P.ModuleName -> Bool
@@ -366,7 +413,7 @@ exportsOf st mn = map unwrap (maybe [] P.efExports (lookup mn [ (P.efModuleName 
 -- over older ones (`map = 3` makes `import Prelude` `import Prelude hiding (map)`). With
 -- cellsOnly, only in the imports of cell modules.
 hideNames :: Bool -> (Key -> Bool) -> PSCiState -> PSCiState
-hideNames cellsOnly gone st = updateImportedModules (map hide) st
+hideNames cellsOnly gone st = withImports (map hide) st
   where
   matching mn = [ r | r <- exportsOf st mn, any gone (refKeys r) ]
   hide im@(mn, ty, Nothing) | not cellsOnly || isCellModule mn = case (ty, matching mn) of
@@ -449,7 +496,7 @@ defineBind st ident expr
           case cell of
             Left errs -> pure (failed (errorsText errs))
             Right x -> do
-              res <- cellDefined (updateLoadedExterns (++ [(act, actExt)]) st) x
+              res <- cellDefined (withLoaded (++ [(act, actExt)]) st) x
               actJs <- emitted actMn
               pure res { rJs = Just (M.insert (P.runModuleName actMn) actJs (fromMaybe M.empty (rJs res)))
                        , rSteps = [StepBind actMn aff mn name], rEffectful = True }
@@ -468,9 +515,9 @@ defineBind st ident expr
     r <- runMake (rebuild (loadedExterns st) M.empty act)
     pure $ case r of
       Left errs -> Left (errorsText errs)
-      Right (actExt, env) -> case M.lookup (P.mkQualified (P.Ident "it") actMn) (P.names env) of
+      Right (actExt, _) -> case valueType actExt "it" of
         Nothing -> Left "Could not find the action's type"
-        Just (ty, _, _) -> Right ((act, actExt), ty, actionResult ty)
+        Just ty -> Right ((act, actExt), ty, actionResult ty)
 
 -- | The result type of an Effect or Aff (with the action's type variables), and whether it is
 -- an Aff.
@@ -495,8 +542,8 @@ cellDefined :: PSCiState -> (P.Module, P.ExternsFile) -> IO Response
 cellDefined st (m, ext) = do
       let mn = P.getModuleName m
           new = S.fromList (concatMap refKeys (P.efExports ext))
-          st' = updateLoadedExterns (++ [(m, ext)])
-              . updateImportedModules ((mn, P.Hiding [], Nothing) :)
+          st' = withLoaded (++ [(m, ext)])
+              . withImports ((mn, P.Hiding [], Nothing) :)
               $ hideNames False (`S.member` new) st
       writeIORef stateRef st'
       js <- emitted mn
@@ -544,18 +591,17 @@ command :: Command -> IO Response
 command cmd = do
   st <- readIORef stateRef
   case cmd of
-    Expression val -> withModule st (createTemporaryModule True st val) $ \(_, env) -> do
+    Expression val -> withModule st (createTemporaryModule True st val) $ \(ext, _) -> do
       js <- emitted (P.ModuleName "$PSCI")
-      let effectful = maybe False (\(ty, _, _) -> isEffectful ty)
-            (M.lookup (P.mkQualified (P.Ident "it") (P.ModuleName "$PSCI")) (P.names env))
+      let effectful = maybe False isEffectful (valueType ext "it")
       pure ok { rJs = Just (M.singleton "$PSCI" js), rMain = Just "$main", rEffectful = effectful }
     Decls ds -> defineCell st ds
     Import im -> do
-      let st' = updateImportedModules (im :) st
+      let st' = withImports (im :) st
       withModule st' (createTemporaryModuleForImports st') $ \_ -> writeIORef stateRef st' >> pure ok
-    TypeOf val -> withModule st (createTemporaryModule False st val) $ \(_, env) ->
-      pure $ case M.lookup (P.mkQualified (P.Ident "it") (P.ModuleName "$PSCI")) (P.names env) of
-        Just (ty, _, _) -> ok { rOutput = [P.prettyPrintType maxBound ty <> "\n"] }
+    TypeOf val -> withModule st (createTemporaryModule False st val) $ \(ext, _) ->
+      pure $ case valueType ext "it" of
+        Just ty -> ok { rOutput = [P.prettyPrintType maxBound ty <> "\n"] }
         Nothing -> failed "Could not find type"
     KindOf typ -> withModule st (createTemporaryModuleForKind st typ) $ \(_, env) ->
       let mName = P.ModuleName "$PSCI" in
@@ -583,7 +629,7 @@ command cmd = do
           zero = P.Literal P.nullSourceSpan (P.NumericLiteral (Left 0))
       withModule st' (createTemporaryModule True st' zero) $ \_ -> writeIORef stateRef st' >> pure ok
     ClearState -> do
-      writeIORef stateRef (updateLets (const []) (updateImportedModules (const []) st))
+      writeIORef stateRef (withImports (const []) st)
       pure ok
     ReloadState -> pure ok
     ShowHelp -> pure ok { rOutput = [helpMessage] }

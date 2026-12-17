@@ -239,8 +239,8 @@ RUN_EACH=1 node test/run-notebook.mjs \
 |---|---|
 | compiler worker ready (download, filesystem, precompiled core set, `import Prelude`) | ~3.5 s (local; was ~9 s before loading externs directly) |
 | `purs-repl-core.wasm` / `bundle.json` | 24.4 / 16.2 MB raw, 2.7 / 1.3 MB brotli |
-| Halogen counter: `%install halogen` / first run | ~27 s / ~2.4 s |
-| per cell (REPL input + run) | ~0.2–0.5 s; 18-cell check notebook 9 s (was 31 s) |
+| Halogen counter: `%install halogen` / first run | ~30 s / ~1 s |
+| per cell (REPL input + run) | ~0.05–0.3 s, also with large packages installed; 18-cell check notebook 2.8 s |
 
 ## Trademarks
 

@@ -98,4 +98,12 @@ hash = ContentHash . T.pack . SHA.showDigest . SHA.sha512 . BL.fromStrict
 edit(join(cheapskate, 'Cheapskate/Parse.hs'), s =>
   replaceOnce(s, 'import Control.Monad.RWS\n', 'import Control.Monad.RWS\nimport Control.Monad\n', 'RWS import'));
 
+// 4. Interactive.Types: export PSCiState's constructor and updateImportExports. The update
+// functions recompute the import/export environment of all loaded modules on every change
+// (~0.4 s with the core set); app-repl/Main.hs sets the fields directly and computes it lazily
+// (only completion uses it).
+edit(join(purescript, 'src/Language/PureScript/Interactive/Types.hs'), s =>
+  replaceOnce(s, /  , PSCiState -- constructor is not exported[^\n]*\n[^\n]*\n/,
+    '  , PSCiState(..)\n  , updateImportExports\n', 'PSCiState export'));
+
 console.error('sources prepared');

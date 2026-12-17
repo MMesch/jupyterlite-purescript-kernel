@@ -14,8 +14,10 @@ externs and the REPL state stay in memory. Each input compiles only the temporar
   0.1.1.2) with a few anchored edits: drops the crypton/memory dependencies (`basement` does not
   build for wasm32) and makes `Make/Cache.hs` hash with the pure `SHA` package (SHA-512 as hex,
   the same `cache-db.json` format as native purs); drops happy from `build-tool-depends` (the
-  parser is generated with a native happy); adds the `purs-repl-core` executable; adds one import
-  that cheapskate needs with mtl 2.3. Everything else of purescript builds unchanged.
+  parser is generated with a native happy); adds the `purs-repl-core` executable; exports the REPL
+  state's constructor (`Interactive/Types.hs`, so `Main.hs` can skip recomputing the
+  import/export environment of all modules on every change); adds one import that cheapskate
+  needs with mtl 2.3. Everything else of purescript builds unchanged.
 - `build.sh`: builds `build/purs-repl-core.wasm` (24 MB) with a **GMP-free** wasm GHC and fails
   if any GMP function ends up in the binary.
 - `RELEASE`: the GitHub release CI downloads the wasm from (`scripts/fetch-repl-core.sh`).
