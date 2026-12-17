@@ -25,7 +25,9 @@
 --                                       response "modules": loaded modules in dependency order
 --   {"cmd":"loadExterns", "modules":[...]}
 --                                       load precompiled modules from their externs only, in the
---                                       given (dependency) order: a fast startup, no make
+--                                       given (dependency) order, after those loaded already
+--                                       (modules loaded already are skipped): no make; the kernel
+--                                       loads core modules when they are first imported
 --   {"cmd":"input", "text":"...", "file":"cells/cell-3.purs"|null, "deps":bool}
 --                                       a REPL input (imports, declarations, an expression,
 --                                       `x <- action` (an Effect or Aff whose result is kept as x),
@@ -213,10 +215,14 @@ loadModules files = do
                   , rModules = Just (map (P.runModuleName . P.efModuleName) externs) }
 
 -- | Load precompiled modules from their externs alone (no parsing, no make), in the given
--- dependency order. The REPL needs a module's AST only for its name (completion, :browse), so it
--- gets a stub. Fails if an externs file is missing or from another compiler version.
+-- dependency order, after the modules loaded already (their dependencies must be loaded or in
+-- the list). The REPL needs a module's AST only for its name (completion, :browse), so it gets a
+-- stub. Fails if an externs file is missing or from another compiler version.
 loadExterns :: [Text] -> IO Response
-loadExterns names = do
+loadExterns requested = do
+  st0 <- readIORef stateRef
+  let known = S.fromList [ P.runModuleName (P.getModuleName m) | (m, _) <- psciLoadedExterns st0 ]
+      names = filter (`S.notMember` known) requested
   r <- runMake $ forM names $ \name -> do
     ext <- P.readExternsFile (modulesDir </> T.unpack name </> P.externsFileName)
     pure (name, ext)
@@ -226,12 +232,10 @@ loadExterns names = do
       missing@(_ : _) -> pure (failed ("no usable externs for " <> T.unpack (T.intercalate ", " missing)))
       [] -> do
         let stub n = P.Module P.nullSourceSpan [] (P.ModuleName n) [] Nothing
-        resetNamesEnv
         st <- readIORef stateRef
         let loaded = [ (stub n, e) | (n, Just e) <- found ]
-            names' = S.fromList names
-            kept = filter (\(m, _) -> P.runModuleName (P.getModuleName m) `S.notMember` names') (psciLoadedExterns st)
-        writeIORef stateRef (withLoaded (const (loaded ++ kept)) st)
+        -- appended: the cached name environment is extended, not rebuilt
+        writeIORef stateRef (withLoaded (++ loaded) st)
         pure ok { rOutput = ["loaded " <> show (length loaded) <> " modules\n"] }
 
 loadedExterns :: PSCiState -> [P.ExternsFile]

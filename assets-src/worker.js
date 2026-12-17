@@ -53,6 +53,45 @@ let sources;   // .purs paths of all packages, passed to every compile (make nee
 let setVersion;  // package set the core was built from
 const have = new Map();    // package name -> version (core and installed)
 let batches = [];          // installs: {packages: [name], paths: [.purs], modules: [name]}
+// Core modules' interfaces are loaded on demand: at startup what `import Prelude` and the REPL
+// need, later the modules an input imports (with their imports). After a make (install) all are.
+let coreOrder = [];        // core modules in dependency order
+let coreImports = {};      // core module -> modules it imports
+const loaded = new Set();  // core modules whose interfaces the REPL core has
+let allLoaded = false;
+
+/** Load the interfaces of these core modules and what they import, if not loaded yet. */
+function ensure(modules) {
+  if (allLoaded) return { ok: true };
+  const todo = new Set();
+  const visit = m => {
+    if (loaded.has(m) || todo.has(m) || !(m in coreImports)) return;
+    todo.add(m);
+    for (const dep of coreImports[m]) visit(dep);
+  };
+  for (const m of modules) visit(m);
+  if (!todo.size) return { ok: true };
+  const r = step({ cmd: 'loadExterns', modules: coreOrder.filter(m => todo.has(m)) });
+  if (r.ok) for (const m of todo) loaded.add(m);
+  return r;
+}
+
+/** The modules a text imports (also `:browse M`). */
+const importsOf = text => [...text.matchAll(/^\s*(?:import|:browse)\s+([A-Z][\w]*(?:\.[A-Z][\w]*)*)/gm)].map(m => m[1]);
+
+/** A request, with the core modules its text imports loaded first; an unknown core module is
+ *  loaded and the request tried again. */
+function withImports(text, request) {
+  ensure(importsOf(text));
+  let r = request();
+  for (let tries = 0; !r.ok && tries < 3; tries++) {
+    const missing = [...String(r.errors ?? '').replace(/\u001b\[[0-9;]*m/g, '').matchAll(/Unknown module ([A-Z][\w.]*)/g)]
+      .map(m => m[1]).filter(m => m in coreImports && !loaded.has(m));
+    if (!missing.length || !ensure(missing).ok) break;
+    r = request();
+  }
+  return r;
+}
 
 function lookup(path, create) {
   const parts = path.split('/');
@@ -110,10 +149,16 @@ async function init() {
   repl = instance.exports;
   repl.hs_init(0, 0);
   lap('instantiate');
-  // the core set is precompiled: load its externs only (no make over all sources); fall back
-  // to a full load (e.g. a bundle without module order)
-  let r = bundle.order ? step({ cmd: 'loadExterns', modules: bundle.order }) : { ok: false };
-  if (!r.ok) r = step({ cmd: 'load', files: sources });
+  // the core set is precompiled: load its externs only (no make over all sources), on demand
+  // (what the REPL and `import Prelude` need now); fall back to a full load (e.g. an older
+  // bundle without imports)
+  coreOrder = bundle.order ?? [];
+  coreImports = bundle.imports ?? {};
+  let r = bundle.imports ? ensure(['Prelude', 'Effect', 'PSCI.Support']) : { ok: false };
+  if (!r.ok) {
+    r = step({ cmd: 'load', files: sources });
+    allLoaded = r.ok;
+  }
   lap('load');
   // what purs repl's default .purs-repl file does
   const p = r.ok ? input('import Prelude') : r;
@@ -195,6 +240,7 @@ function compileModule(name, purs, js, file = `user/${name}.purs`) {
 function load() {
   const r = step({ cmd: 'load', files: sources });
   if (!r.ok) return r;
+  allLoaded = true;  // make loaded every module
   const js = {};
   for (const mod of batches.flatMap(b => b.modules)) {
     js[mod] = {
@@ -328,8 +374,8 @@ onmessage = async ({ data }) => {
       : data.type === 'rollback' ? rollback()
       : data.type === 'commit' ? await commit()
       : data.type === 'load' ? load()
-      : data.type === 'module' ? compileModule(data.name, data.purs, data.js, data.file)
-      : data.type === 'input' ? input(data.text, data.file, data.deps)
+      : data.type === 'module' ? withImports(data.purs, () => compileModule(data.name, data.purs, data.js, data.file))
+      : data.type === 'input' ? withImports(data.text, () => input(data.text, data.file, data.deps))
       : data.type === 'analyze' ? step({ cmd: 'analyze', text: data.text, file: data.file ?? null })
       : data.type === 'forget' ? step({ cmd: 'forget', names: data.names })
       : data.type === 'complete' ? step({ cmd: 'complete', text: data.text })

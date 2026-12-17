@@ -76,7 +76,17 @@ if (!existsSync(join(assets, 'bundle.json'))) {
       ? { b64: readFileSync(p).toString('base64') }
       : { text: readFileSync(p, 'utf8') };
   }
-  writeFileSync(join(assets, 'bundle.json'), JSON.stringify({ set: PACKAGE_SET, purs, order, files }));
+  // each module's imports, so the kernel can load a module's interface with its dependencies
+  // when it is first imported
+  const imports = {};
+  for (const p of purs) {
+    const text = readFileSync(join(assets, p), 'utf8');
+    const name = text.match(/^module\s+([A-Z][\w.]*)/m)?.[1];
+    if (!name) continue;
+    imports[name] = [...text.matchAll(/^import\s+([A-Z][\w]*(?:\.[A-Z][\w]*)*)/gm)]
+      .map(m => m[1]).filter(m => m !== 'Prim' && !m.startsWith('Prim.'));
+  }
+  writeFileSync(join(assets, 'bundle.json'), JSON.stringify({ set: PACKAGE_SET, purs, order, imports, files }));
 }
 
 rmSync(target, { recursive: true, force: true });

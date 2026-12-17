@@ -226,9 +226,11 @@ Ref.modify (_ + 1) counter     -- 1, 2, 3, ... each time the cell runs
   imports, a declaration group, an expression); module cells and `%%js` cells compile modules.
   A failed input leaves the REPL state unchanged.
 - `assets-src/worker.js`: loads `purs-repl-core.wasm` and `bundle.json` (core sources +
-  precompiled `.psci_modules`) into an in-memory FS, instantiates the reactor once, `load`s the
-  core set and imports Prelude (what purs repl's default `.purs-repl` does). User files get a
-  real mtime: the shim reports 0 for all files (and its `Filestat` writes times at wrong offsets).
+  precompiled `.psci_modules` + each module's imports) into an in-memory FS and instantiates the
+  reactor once. Interfaces (externs) of core modules are loaded on demand: at startup what
+  `import Prelude` and the REPL need, later the modules an input imports, with their imports
+  (startup does not grow with the core set). User files get a real mtime: the shim reports 0 for
+  all files (and its `Filestat` writes times at wrong offsets).
 - `assets-src/registry.js`: package set resolution, tarball fetch + SHA-256 check against the
   registry metadata, gzip/tar unpacking — browser APIs only (also tested under node).
   `%install` adds the sources to the worker's FS and compiles; on errors it rolls back, on
@@ -297,7 +299,7 @@ RUN_EACH=1 node test/run-notebook.mjs \
 
 | | |
 |---|---|
-| compiler worker ready (download, filesystem, precompiled core set, `import Prelude`) | ~3.5 s (local; was ~9 s before loading externs directly) |
+| compiler worker ready (download, filesystem, interfaces of the modules `import Prelude` needs) | ~0.9–1.5 s (local; core interfaces load on demand) |
 | `purs-repl-core.wasm` / `bundle.json` | 24.4 / 16.2 MB raw, 2.7 / 1.3 MB brotli |
 | Halogen counter: `%install halogen` / first run | ~30 s / ~1 s |
 | per cell (REPL input + run) | ~0.05–0.3 s, also with large packages installed; 18-cell check notebook 2.8 s |
