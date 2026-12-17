@@ -93,8 +93,9 @@ Call `element` and `onCleanup` when the cell starts, before the first asynchrono
 Available packages: the precompiled core set from package set 87.0.0 (`build-assets.mjs`):
 prelude, console, effect, psci-support, arrays, ordered-collections, strings, lists, maybe,
 either, tuples, transformers, foldable-traversable, integers, numbers, refs, random, web-html,
-aff and their dependencies (datetime, js-date, web-dom, web-events, ...; 394 modules), plus the
-kernel's `Kernel.Output` and `Kernel.Python`. Anything else in the package set: `%install`, e.g. `%install now` (~3 s: fetch,
+aff, debug, record, foreign-object, argonaut-core, argonaut-codecs, fetch, js-promise-aff, canvas,
+now, js-timers and their dependencies (datetime, js-date, web-dom, web-events, ...), plus the
+kernel's `Kernel.Output` and `Kernel.Python`. Anything else in the package set: `%install`, e.g. `%install colors` (~3 s: fetch,
 SHA-256 check, compile) or `%install halogen` (~27 s, 18 packages; packages with JS FFI work). Installed packages last for the kernel session, as with `%pip install`; run the
 `%install` cell again in a new session. The worker keeps each installed package in IndexedDB
 (sources, compiled output, purs cache-db entries; keyed by compiler and package version), so
@@ -163,7 +164,7 @@ instead of re-running them. Every name is defined by one cell; cycles are refuse
   as `user/Name.purs`, `%%js` code as `purescript/Name.foreign.js`, library modules as their
   PureScript sources: breakpoints and stepping work there (JupyterLab's debugger panel does not,
   browsers offer no debugger API to the page).
-- `Debug.spy` / `trace` (`%install debug`) print intermediate values as cell output.
+- `Debug.spy` / `trace` (module `Debug`, precompiled) print intermediate values as cell output.
 
 ## Values are kept
 
