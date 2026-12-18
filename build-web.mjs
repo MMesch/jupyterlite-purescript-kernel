@@ -5,7 +5,7 @@
 //   import { createSession } from './purescript.js';
 //   const ps = await createSession({ assetsUrl: new URL('./purs/', import.meta.url) });
 //
-//   node build-web.mjs        (after ./build.sh; needs esbuild on PATH, as in the dev shell)
+//   node build-web.mjs        (after ./build.sh; esbuild from node_modules, or on PATH)
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -17,7 +17,8 @@ const out = join(here, 'dist-web');
 if (!existsSync(join(assets, 'worker.js'))) throw new Error(`no assets in ${assets}: run ./build.sh first`);
 
 rmSync(out, { recursive: true, force: true });
-execFileSync('esbuild', [
+const esbuild = existsSync(join(here, 'node_modules/.bin/esbuild')) ? join(here, 'node_modules/.bin/esbuild') : 'esbuild';
+execFileSync(esbuild, [
   join(here, 'src/lib.ts'), '--bundle', '--format=esm', '--target=es2022', '--minify', '--sourcemap',
   `--outfile=${join(out, 'purescript.js')}`
 ], { stdio: 'inherit' });

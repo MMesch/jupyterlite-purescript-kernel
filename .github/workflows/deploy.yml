@@ -53,6 +53,18 @@ jobs:
         working-directory: site
         run: jupyter lite build
 
+      - name: Playground (the library without Jupyter), at /playground/
+        # it uses the compiler assets the site already has (the extension's static/purs)
+        run: |
+          npm run build:web
+          mkdir -p site/_output/playground
+          cp dist-web/purescript.js dist-web/purescript.js.map site/_output/playground/
+          sed -e "s|'../dist-web/purescript.js'|'./purescript.js'|" \
+              -e "s|'../dist-web/purs/'|'../extensions/jupyterlite-purescript-kernel/static/purs/'|" \
+              examples/playground.html > site/_output/playground/index.html
+          grep -q "'./purescript.js'" site/_output/playground/index.html
+          grep -q "extensions/jupyterlite-purescript-kernel/static/purs/" site/_output/playground/index.html
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site/_output
