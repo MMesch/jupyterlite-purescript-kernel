@@ -39,6 +39,10 @@
 --   {"cmd":"forget", "names":[...]}     drop the declarations defining these names
 --   {"cmd":"complete", "text":"..."}    completions for the end of text (purs repl's completer):
 --                                       {"completions":{"start":n, "matches":[...]}}
+--   {"cmd":"model", "modules":[...]}    the structure of these modules and of the notebook's own
+--                                       definitions (as module "Notebook"): imports, types,
+--                                       classes, instances, values with types, and the types each
+--                                       refers to: {"model":{"modules":[...]}} (for %model)
 --   {"cmd":"module", "file":"...", "foreign":"..."|null}
 --                                       compile a whole module (a notebook "module cell")
 --
@@ -63,7 +67,7 @@ import Data.Aeson.Types qualified as A
 import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Bifunctor (bimap)
-import Data.Char (isAlphaNum)
+import Data.Char (isAlphaNum, isDigit)
 import Data.List (isPrefixOf, nub)
 import Data.List (foldl', sort)
 import Data.List.NonEmpty qualified as NE
@@ -126,6 +130,8 @@ data Response = Response
   , rModules :: Maybe [Text]
   -- | what the kernel does with the input's modules, in order
   , rSteps :: [Step]
+  -- | the structure of modules (model)
+  , rModel :: Maybe A.Value
   }
 
 data Step
@@ -138,10 +144,10 @@ instance A.ToJSON Step where
     ["bind" .= A.object ["action" .= P.runModuleName act, "aff" .= aff, "cell" .= P.runModuleName cell, "name" .= name]]
 
 ok :: Response
-ok = Response True [] Nothing Nothing Nothing Nothing False [] Nothing Nothing []
+ok = Response True [] Nothing Nothing Nothing Nothing False [] Nothing Nothing [] Nothing
 
 failed :: String -> Response
-failed e = Response False [] (Just e) Nothing Nothing Nothing False [] Nothing Nothing []
+failed e = Response False [] (Just e) Nothing Nothing Nothing False [] Nothing Nothing [] Nothing
 
 instance A.ToJSON Response where
   toJSON r = A.object
@@ -151,7 +157,7 @@ instance A.ToJSON Response where
         A.Object o -> A.Object (o <> ("effectful" A..= rEffectful r) <> ("handles" A..= rHandles r))
         v -> v) (rDeps r)
     , "completions" .= fmap (\(start, ms) -> A.object ["start" .= start, "matches" .= ms]) (rCompletions r)
-    , "modules" .= rModules r, "steps" .= rSteps r ]
+    , "modules" .= rModules r, "steps" .= rSteps r, "model" .= rModel r ]
 
 repl_step :: IO ()
 repl_step = do
@@ -173,6 +179,7 @@ request = A.withObject "request" $ \o -> do
     "analyze" -> analyzeInput <$> (fromMaybe "" <$> o .:? "file") <*> o .: "text"
     "forget" -> forget <$> o .: "names"
     "complete" -> complete <$> o .: "text"
+    "model" -> model <$> (fromMaybe [] <$> o .:? "modules")
     "module" -> compileModule <$> o .: "file" <*> o .:? "foreign"
     _ -> fail ("unknown cmd " <> T.unpack cmd)
 
@@ -590,6 +597,102 @@ cellDefined st (m, ext) = do
       writeIORef stateRef st'
       js <- emitted mn
       pure ok { rJs = Just (M.singleton (P.runModuleName mn) js), rSteps = [StepCell mn] }
+
+-- * Model: the structure of modules as data (%model)
+
+-- | Modules (by name) and the notebook's own definitions (the visible names of the cell modules,
+-- as module "Notebook"), from their externs.
+model :: [Text] -> IO Response
+model names = do
+  st <- readIORef stateRef
+  let byName = M.fromList [ (P.runModuleName (P.efModuleName e), e) | e <- loadedExterns st ]
+      asts = M.fromList [ (P.runModuleName (P.getModuleName m), m) | (m, _) <- psciLoadedExterns st ]
+      -- type signatures as written (the externs have type synonyms expanded)
+      signatures mn = M.fromList
+        [ (P.runIdent i, ty) | Just (P.Module _ _ _ decls _) <- [M.lookup mn asts]
+                             , P.TypeDeclaration (P.TypeDeclarationData _ i ty) <- decls ]
+      everything = const True
+      requested =
+        [ moduleModel n (signatures n) [ P.runModuleName (P.eiModule i) | i <- P.efImports e ] [ (d, everything) | d <- P.efDeclarations e ]
+        | n <- names, Just e <- [M.lookup n byName] ]
+      cells = [ (mn, hidden) | (mn, P.Hiding hidden, _) <- psciImportedModules st, isCellModule mn ]
+      notebookDecls =
+        [ (d, (`S.notMember` S.fromList (concatMap refKeys hidden)))
+        | (mn, hidden) <- reverse cells, Just e <- [M.lookup (P.runModuleName mn) byName], d <- P.efDeclarations e ]
+      sessionImports = nub [ P.runModuleName m | (m, _, _) <- psciImportedModules st, not (isCellModule m) ]
+      notebookSignatures = M.unions [ signatures (P.runModuleName mn) | (mn, _) <- cells ]
+      notebook = [ moduleModel "Notebook" notebookSignatures sessionImports notebookDecls | not (null notebookDecls) ]
+  pure ok { rModel = Just (A.object ["modules" .= (requested ++ notebook)]) }
+
+moduleModel :: Text -> M.Map Text P.SourceType -> [Text] -> [(P.ExternsDeclaration, Key -> Bool)] -> A.Value
+moduleModel name sigs imports ds = A.object
+  [ "name" .= name
+  , "imports" .= filter (\m -> m /= "Prim" && not ("Prim." `T.isPrefixOf` m)) imports
+  , "types" .= nubOn fst
+      ( [ (P.runProperName n, dataJson n declType args ctors)
+        | (P.EDType n _ (P.DataType declType args ctors), visible) <- ds, visible (KType (P.runProperName n))
+        , userType n ]
+     ++ [ (P.runProperName n, A.object ["name" .= P.runProperName n, "kind" .= ("foreign" :: Text)])
+        | (P.EDType n _ (P.ExternData _), visible) <- ds, visible (KType (P.runProperName n)), userType n ]
+     ++ [ (P.runProperName n, A.object
+            [ "name" .= P.runProperName n, "kind" .= ("synonym" :: Text), "params" .= map fst args
+            , "type" .= typeText ty, "refs" .= refs ty ])
+        | (P.EDTypeSynonym n args ty, visible) <- ds, visible (KType (P.runProperName n)), userType n ] )
+  , "classes" .=
+      [ A.object
+          [ "name" .= P.runProperName n, "params" .= map fst args
+          , "superclasses" .= [ cleanRef (P.showQualified P.runProperName (P.constraintClass c)) | c <- cs ]
+          , "members" .= [ A.object ["name" .= P.runIdent i, "type" .= typeText ty, "refs" .= refs ty] | (i, ty) <- members ] ]
+      | (P.EDClass n args members cs _ _, visible) <- ds, visible (KType (P.runProperName n)) ]
+  , "instances" .=
+      [ A.object
+          [ "class" .= cleanRef (P.showQualified P.runProperName cls), "types" .= map typeText tys
+          , "refs" .= nub (concatMap refs tys) ]
+      | (P.EDInstance cls _ _ _ tys _ _ _ _ _, _) <- ds ]
+  , "values" .= nubOn fst
+      [ (P.runIdent i, A.object ["name" .= P.runIdent i, "type" .= typeText sig, "refs" .= refs sig])
+      | (P.EDValue i ty, visible) <- ds, visible (KValue (P.runIdent i)), P.runIdent i `notElem` memberNames
+      , let sig = fromMaybe ty (M.lookup (P.runIdent i) sigs) ]
+  ]
+  where
+  -- not the compiler's own types for classes (the class as a type, its dictionary Class$Dict)
+  userType n = P.runProperName n `notElem` classNames && not (T.any (== '$') (P.runProperName n))
+  classNames = [ P.runProperName n | (P.EDClass n _ _ _ _ _, _) <- ds ]
+  memberNames = [ P.runIdent i | (P.EDClass _ _ members _ _ _, _) <- ds, (i, _) <- members ]
+  dataJson n declType args ctors = A.object
+    [ "name" .= P.runProperName n
+    , "kind" .= (if declType == P.Newtype then "newtype" else "data" :: Text)
+    , "params" .= [ a | (a, _, _) <- args ]
+    , "constructors" .= [ A.object ["name" .= P.runProperName c, "fields" .= map typeText fs, "refs" .= nub (concatMap refs fs)]
+                        | (c, fs) <- ctors ] ]
+  -- the latest definition of a name first (cells are listed newest first)
+  nubOn f = map snd . nubBy' f
+  nubBy' f = foldr (\x acc -> if any ((== f x) . f) acc then acc else x : acc) [] . reverse
+
+-- | A type as text, without the notebook's internal cell module names.
+typeText :: P.SourceType -> Text
+typeText = T.replace " ," "," . T.unwords . T.words . replaceCells "" . T.pack . P.prettyPrintType maxBound
+
+-- | The types a type refers to (qualified; the notebook's as Notebook.X), without Prim's.
+refs :: P.SourceType -> [Text]
+refs = nub . filter (not . ("Prim." `T.isPrefixOf`)) . map cleanRef . P.everythingOnTypes (++) ctor
+  where
+  ctor (P.TypeConstructor _ q) = [P.showQualified P.runProperName q]
+  ctor _ = []
+
+cleanRef :: Text -> Text
+cleanRef = replaceCells "Notebook."
+
+-- | Replace "PSCI.CellN." (the notebook's cell modules) in a text.
+replaceCells :: Text -> Text -> Text
+replaceCells new t = case T.breakOn "PSCI.Cell" t of
+  (before, rest)
+    | T.null rest -> before
+    | otherwise ->
+        let afterDigits = T.dropWhile isDigit (T.drop 9 rest)
+        in case T.stripPrefix "." afterDigits of
+             Just tail' | T.length afterDigits < T.length (T.drop 9 rest) -> before <> new <> replaceCells new tail'
+             _ -> before <> "PSCI.Cell" <> replaceCells new (T.drop 9 rest)
 
 -- | Completions for the end of a line, with purs repl's completer (names in scope, modules,
 -- types, directives).

@@ -7,6 +7,7 @@ import { BaseKernel, type IKernel } from '@jupyterlite/services';
 
 import { formatCompileError, summarizeCompileError, summarizeRuntimeError } from './errors';
 import { recordLabels } from './records';
+import { classDiagram, moduleGraph, type IModel } from './model';
 import type { IInputContext, IKernelHost, IKernelPlugin, IReplResult, KernelPluginFactory } from './plugins';
 import { RUN_MIME, mapStack, runs } from './runner';
 import { Runtime, type Modules } from './runtime';
@@ -78,6 +79,8 @@ Magics (first line of a cell):
   %%python              the rest of the cell is Python (pyjs: CPython from emscripten-forge),
                         run in the session's Python; Kernel.Python reaches the same one
   %install-python PKG   install Python packages from emscripten-forge (e.g. numpy)
+  %model [Module ...]   class diagram of the module cells, %load files and the notebook's
+                        definitions; %model modules: their imports; %model json: as data
   %reset                forget imports and declarations (= :clear)
   %deps on|off          show what each cell uses and what uses it (also effects through
                         shared handles like a Ref), and a graph in the side panel
@@ -223,6 +226,7 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     if (firstLine === '%help') return this._text(HELP);
     if (firstLine === '%reset') return this._input(':clear');
     if (/^%load(\s|$)/.test(firstLine)) return this._load(firstLine.split(/\s+/).slice(1));
+    if (/^%model(\s|$)/.test(firstLine)) return this._model(firstLine.split(/\s+/).slice(1));
     if (/^%install(\s|$)/.test(firstLine)) return this._install(firstLine.split(/\s+/).slice(1));
     if (firstLine === '%%python') return this._python(code.slice(code.indexOf('\n') + 1));
     if (/^%install-python(\s|$)/.test(firstLine)) return this._installPython(firstLine.split(/\s+/).slice(1));
@@ -368,6 +372,28 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     if (pending.length) {
       return this._compileError([...errors].map(([path, e]) => `${path}:\n${e}`).join('\n\n'));
     }
+    return this._ok();
+  }
+
+  /**
+   * %model: the structure of the module cells, %load files and the notebook's own definitions
+   * (module "Notebook"): `%model [Module ...]` a class diagram, `%model modules` the imports,
+   * `%model json` the data (src/model.ts).
+   */
+  private async _model(args: string[]): Promise<KernelMessage.IExecuteReplyMsg['content']> {
+    const r: IReplResult & { model?: IModel } = await this._call({ type: 'model', modules: Object.keys(this._moduleSrc) });
+    if (!r.ok || !r.model) return this._error('ModelError', r.errors ?? r.log ?? 'no model');
+    const model = r.model;
+    if (!model.modules.length) return this._text('nothing to show yet: define something, or load a module (%load, module cells)\n');
+    if (args[0] === 'json') {
+      this.displayData({ data: { 'application/json': model as any, 'text/plain': JSON.stringify(model, null, 2) }, metadata: {}, transient: {} });
+      return this._ok();
+    }
+    const known = model.modules.map(m => m.name);
+    const unknown = args[0] === 'modules' ? [] : args.filter(a => !known.includes(a));
+    if (unknown.length) return this._error('UsageError', `unknown module ${unknown.join(', ')}; there are: ${known.join(', ')}`);
+    const diagram = args[0] === 'modules' ? moduleGraph(model) : classDiagram(model, args);
+    this.displayData({ data: { 'text/vnd.mermaid': diagram, 'text/plain': diagram }, metadata: {}, transient: {} });
     return this._ok();
   }
 

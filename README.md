@@ -43,6 +43,7 @@ imported by other cells; `%%js Name` gives it a foreign module (for `foreign imp
 | `%load PATH ...` | compile modules from files next to the notebook (`Foo.purs`, with `Foo.js` as its foreign module); a directory loads all `.purs` files in it, in dependency order |
 | `%%python` | the rest of the cell is Python, run in the session's Python (see [Python](#python)) |
 | `%install-python PKG ...` | install Python packages from emscripten-forge (e.g. numpy) |
+| `%model [Module ...]` | the structure of module cells, `%load` files and the notebook's definitions as a class diagram; `%model modules`: their imports; `%model json`: as data (see below) |
 | `%reset` | forget imports and declarations (`:clear`) |
 | `%reactive on\|off\|status` | reactive mode (see below) |
 | `%deps on\|off\|status` | dependency view (see below; also the command "Show PureScript Cell Dependencies") |
@@ -163,6 +164,18 @@ elements, ...); effectful cells that touch the same handle, directly or through 
 uses it (`tick = Ref.modify_ (_ + 1) counter`), are linked in notebook order (dashed edges).
 Effects without a shared name (console, network, global JS state) cannot be seen; those cells are
 only marked ⚡.
+
+## Model: structure as diagrams
+
+PureScript as a design language: `%model` draws the structure of the module cells, the `%load`ed
+modules and the notebook's own definitions (as module `Notebook`) as a Mermaid class diagram,
+which JupyterLab renders: data types with their constructors, type synonyms (records with their
+fields), type classes as interfaces with their members, the functions of each module with their
+signatures as written, and arrows for what refers to what (instances of the notebook's own
+classes as "implements"). `%model Shop` limits it to some modules, `%model modules` draws the
+imports, and `%model json` gives the same structure as data, e.g. to generate code or interfaces
+in another language. It comes from the compiler's interface files (the REPL core's `model`
+request), so it is always what the compiler sees.
 
 ## Modules in files
 

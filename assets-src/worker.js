@@ -410,6 +410,7 @@ onmessage = async ({ data }) => {
       : data.type === 'analyze' ? step({ cmd: 'analyze', text: data.text, file: data.file ?? null })
       : data.type === 'forget' ? step({ cmd: 'forget', names: data.names })
       : data.type === 'complete' ? complete(data.text)
+      : data.type === 'model' ? step({ cmd: 'model', modules: data.modules ?? [] })
       : { ok: false, log: `unknown request ${data.type}` };
     postMessage({ id: data.id, ...result, ms: performance.now() - t0 });
   } catch (e) {
