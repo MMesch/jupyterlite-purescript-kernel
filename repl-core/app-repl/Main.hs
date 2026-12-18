@@ -190,7 +190,8 @@ runMake :: P.Make a -> IO (Either P.MultipleErrors a)
 runMake mk = fst <$> P.runMake options mk
   where
   -- source maps for the browser's devtools and for mapping runtime errors back to cells
-  options = P.defaultOptions { P.optionsCodegenTargets = S.fromList [P.JS, P.JSSourceMap] }
+  -- CoreFn (corefn.json) for the call graph of %model calls
+  options = P.defaultOptions { P.optionsCodegenTargets = S.fromList [P.JS, P.JSSourceMap, P.CoreFn] }
 
 -- | Make actions writing to modulesDir; foreign modules from the given map.
 actions :: M.Map P.ModuleName (Either P.RebuildPolicy FilePath) -> M.Map P.ModuleName FilePath -> P.MakeActions P.Make
@@ -646,9 +647,9 @@ moduleModel name sigs imports ds = A.object
       | (P.EDClass n args members cs _ _, visible) <- ds, visible (KType (P.runProperName n)) ]
   , "instances" .=
       [ A.object
-          [ "class" .= cleanRef (P.showQualified P.runProperName cls), "types" .= map typeText tys
-          , "refs" .= nub (concatMap refs tys) ]
-      | (P.EDInstance cls _ _ _ tys _ _ _ _ _, _) <- ds ]
+          [ "name" .= P.runIdent iname, "class" .= cleanRef (P.showQualified P.runProperName cls)
+          , "types" .= map typeText tys, "refs" .= nub (concatMap refs tys) ]
+      | (P.EDInstance cls iname _ _ tys _ _ _ _ _, _) <- ds ]
   , "values" .= nubOn fst
       [ (P.runIdent i, A.object ["name" .= P.runIdent i, "type" .= typeText sig, "refs" .= refs sig])
       | (P.EDValue i ty, visible) <- ds, visible (KValue (P.runIdent i)), P.runIdent i `notElem` memberNames

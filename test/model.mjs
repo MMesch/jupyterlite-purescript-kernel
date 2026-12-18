@@ -19,18 +19,23 @@ assert.match(classes, /class Shop_Storage\["Storage m"\]/);
 assert.match(classes, /Notebook_functions \.\.> Shop_Cart/);
 const modules = await data(3, 'text/vnd.mermaid');
 assert.match(modules, /Notebook --> Shop/);
-const json = await data(4, 'application/json');
+const calls = await data(4, 'text/vnd.mermaid');
+assert.match(calls, /^flowchart LR/);
+for (const e of ['Notebook_report --> Notebook_orderTotal', 'Notebook_orderTotal --> Shop_total', 'Notebook_persist --> Shop_save']) assert.ok(calls.includes(e), e);
+const fromReport = await data(5, 'text/vnd.mermaid');
+assert.ok(fromReport.includes('Notebook_orderTotal --> Notebook_discount') && !fromReport.includes('persist'));
+const json = await data(6, 'application/json');
 assert.deepEqual(json.modules.map(m => m.name), ['Shop', 'Notebook']);
-const err = await b.evaluate(`${cells}[5].model.outputs.toJSON().map(o => o.evalue).find(Boolean)`);
+const err = await b.evaluate(`${cells}[7].model.outputs.toJSON().map(o => o.evalue).find(Boolean)`);
 assert.match(err, /unknown module Nope; there are: Shop, Notebook/);
 
 // JupyterLab draws the diagrams (its Mermaid renderer shows them as an SVG image)
 const img = i => `${cells}[${i}].node.querySelector(".jp-RenderedMermaid img")`;
-await b.waitFor(`${img(2)}?.naturalWidth > 0 && ${img(3)}?.naturalWidth > 0`, 'rendered diagrams');
-const sizes = await b.evaluate(`[2, 3].map(i => { const m = ${cells}[i].node.querySelector(".jp-RenderedMermaid img"); return m.naturalWidth + "x" + m.naturalHeight; })`);
-console.log('class diagram / module graph drawn:', sizes.join(' / '));
+await b.waitFor(`${img(2)}?.naturalWidth > 0 && ${img(3)}?.naturalWidth > 0 && ${img(4)}?.naturalWidth > 0`, 'rendered diagrams');
+const sizes = await b.evaluate(`[2, 3, 4].map(i => { const m = ${cells}[i].node.querySelector(".jp-RenderedMermaid img"); return m.naturalWidth + "x" + m.naturalHeight; })`);
+console.log('class diagram / module graph / call graph drawn:', sizes.join(' / '));
 if (process.env.SCREENSHOT) {
-  await b.evaluate(`${cells}[2].node.scrollIntoView({ block: 'start' }); 0`);
+  await b.evaluate(`${cells}[${process.env.SHOT_CELL ?? 2}].node.scrollIntoView({ block: 'start' }); 0`);
   await new Promise(r => setTimeout(r, 800));
   const shot = await b.send('Page.captureScreenshot', { format: 'png' });
   (await import('node:fs')).writeFileSync(process.env.SCREENSHOT, Buffer.from(shot.data ?? shot.result?.data, 'base64'));

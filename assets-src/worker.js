@@ -77,6 +77,18 @@ function ensure(modules) {
   return r;
 }
 
+/** CoreFn (corefn.json) of these modules and of all the notebook's cell modules (%model calls). */
+function corefn(modules) {
+  const out = root.get(OUT)?.contents;
+  const cells = [...(out?.keys() ?? [])].filter(m => /^PSCI\.Cell\d+$/.test(m));
+  const files = {};
+  for (const m of new Set([...modules, ...cells])) {
+    const text = readText(`${OUT}/${m}/corefn.json`);
+    if (text) files[m] = text;
+  }
+  return { ok: true, files };
+}
+
 /** Completions; after `import` (or `:browse`) also the core modules not loaded yet. */
 function complete(text) {
   const r = step({ cmd: 'complete', text });
@@ -411,6 +423,7 @@ onmessage = async ({ data }) => {
       : data.type === 'forget' ? step({ cmd: 'forget', names: data.names })
       : data.type === 'complete' ? complete(data.text)
       : data.type === 'model' ? step({ cmd: 'model', modules: data.modules ?? [] })
+      : data.type === 'corefn' ? corefn(data.modules ?? [])
       : { ok: false, log: `unknown request ${data.type}` };
     postMessage({ id: data.id, ...result, ms: performance.now() - t0 });
   } catch (e) {

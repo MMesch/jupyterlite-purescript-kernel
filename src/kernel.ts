@@ -7,7 +7,7 @@ import { BaseKernel, type IKernel } from '@jupyterlite/services';
 
 import { formatCompileError, summarizeCompileError, summarizeRuntimeError } from './errors';
 import { recordLabels } from './records';
-import { classDiagram, moduleGraph, type IModel } from './model';
+import { callGraph, classDiagram, moduleGraph, type ICoreFn, type IModel } from './model';
 import type { IInputContext, IKernelHost, IKernelPlugin, IReplResult, KernelPluginFactory } from './plugins';
 import { RUN_MIME, mapStack, runs } from './runner';
 import { Runtime, type Modules } from './runtime';
@@ -80,7 +80,8 @@ Magics (first line of a cell):
                         run in the session's Python; Kernel.Python reaches the same one
   %install-python PKG   install Python packages from emscripten-forge (e.g. numpy)
   %model [Module ...]   class diagram of the module cells, %load files and the notebook's
-                        definitions; %model modules: their imports; %model json: as data
+                        definitions; %model modules: their imports; %model calls [fn]: which
+                        function calls which (from fn); %model json: as data
   %reset                forget imports and declarations (= :clear)
   %deps on|off          show what each cell uses and what uses it (also effects through
                         shared handles like a Ref), and a graph in the side panel
@@ -378,7 +379,8 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
   /**
    * %model: the structure of the module cells, %load files and the notebook's own definitions
    * (module "Notebook"): `%model [Module ...]` a class diagram, `%model modules` the imports,
-   * `%model json` the data (src/model.ts).
+   * `%model calls [fn]` the call graph (from the compiler's CoreFn), `%model json` the data
+   * (src/model.ts).
    */
   private async _model(args: string[]): Promise<KernelMessage.IExecuteReplyMsg['content']> {
     const r: IReplResult & { model?: IModel } = await this._call({ type: 'model', modules: Object.keys(this._moduleSrc) });
@@ -387,6 +389,19 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     if (!model.modules.length) return this._text('nothing to show yet: define something, or load a module (%load, module cells)\n');
     if (args[0] === 'json') {
       this.displayData({ data: { 'application/json': model as any, 'text/plain': JSON.stringify(model, null, 2) }, metadata: {}, transient: {} });
+      return this._ok();
+    }
+    if (args[0] === 'calls') {
+      const files: Record<string, string> = (await this._call({ type: 'corefn', modules: Object.keys(this._moduleSrc) })).files ?? {};
+      const corefns: Record<string, ICoreFn> = {};
+      for (const [name, text] of Object.entries(files)) corefns[name] = JSON.parse(text);
+      let graph: string;
+      try {
+        graph = callGraph(model, corefns, args[1]);
+      } catch (e: any) {
+        return this._error('UsageError', String(e?.message ?? e));
+      }
+      this.displayData({ data: { 'text/vnd.mermaid': graph, 'text/plain': graph }, metadata: {}, transient: {} });
       return this._ok();
     }
     const known = model.modules.map(m => m.name);

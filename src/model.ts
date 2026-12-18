@@ -135,3 +135,80 @@ export function moduleGraph(model: IModel): string {
   lines.push('  classDef other fill:#eee,stroke:#bbb,color:#666');
   return lines.join('\n');
 }
+
+/** A module's CoreFn as the compiler writes it (corefn.json); only the parts read here. */
+export interface ICoreFn {
+  moduleName: string[];
+  decls: { identifier?: string; expression?: any; binds?: { identifier: string; expression: any }[] }[];
+}
+
+const cellModule = /^PSCI\.Cell(\d+)$/;
+/** The notebook's cell modules count as one module, Notebook. */
+const modelModule = (name: string) => (cellModule.test(name) ? 'Notebook' : name);
+
+/** Top-level functions they refer to: Var nodes with a module (not constructors). */
+function references(expression: unknown, found = new Set<string>()): Set<string> {
+  if (Array.isArray(expression)) {
+    for (const x of expression) references(x, found);
+  } else if (expression && typeof expression === 'object') {
+    const e = expression as any;
+    const meta = e.annotation?.meta?.metaType;
+    if (e.type === 'Var' && e.value?.moduleName && meta !== 'IsConstructor' && meta !== 'IsNewtype') {
+      found.add(`${modelModule(e.value.moduleName.join('.'))}.${e.value.identifier}`);
+    }
+    for (const v of Object.values(e)) if (v && typeof v === 'object') references(v, found);
+  }
+  return found;
+}
+
+/**
+ * A Mermaid flowchart of which top-level function calls (refers to) which, in the model's modules
+ * (the notebook's definitions as Notebook, each in its latest version); calls into libraries are
+ * left out. With root ("report", "Shop.total"): only what it reaches. Throws for an unknown root.
+ */
+export function callGraph(model: IModel, corefns: Record<string, ICoreFn>, root?: string): string {
+  const own = new Set(model.modules.map(m => m.name));
+  const members = new Set(model.modules.flatMap(m => m.classes.flatMap(c => c.members.map(x => `${m.name}.${x.name}`))));
+  const instances = new Set(model.modules.flatMap(m => m.instances.map(i => `${m.name}.${(i as any).name}`)));
+  const visible = new Set(model.modules.flatMap(m => m.values.map(v => `${m.name}.${v.name}`)));
+  // declarations by qualified name; for the notebook the latest cell module defining a name wins
+  const decls = new Map<string, { expression: unknown; cell: number }>();
+  for (const [name, core] of Object.entries(corefns)) {
+    const module = modelModule(name);
+    if (!own.has(module)) continue;
+    const cell = Number(cellModule.exec(name)?.[1] ?? 0);
+    const binds = core.decls.flatMap<{ identifier?: string; expression?: any }>(d => d.binds ?? [d]);
+    for (const d of binds) {
+      const id = d.identifier ?? '';
+      const key = `${module}.${id}`;
+      // values start lowercase (constructors, also of newtypes, uppercase); no compiler internals
+      if (!/^[a-z_]/.test(id) || id.includes('$') || instances.has(key)) continue;
+      if (module === 'Notebook' && !visible.has(key) && !members.has(key)) continue;  // shadowed
+      if ((decls.get(key)?.cell ?? -1) < cell) decls.set(key, { expression: d.expression, cell });
+    }
+  }
+  const edges = new Map<string, Set<string>>();
+  for (const [key, d] of decls) {
+    edges.set(key, new Set([...references(d.expression)].filter(r => r !== key && decls.has(r))));
+  }
+  let keep = new Set(decls.keys());
+  if (root) {
+    const start = decls.has(root) ? [root] : [...decls.keys()].filter(k => k.endsWith(`.${root}`));
+    if (!start.length) throw new Error(`no function ${root} in ${[...own].join(', ')}`);
+    keep = new Set(start);
+    const queue = [...start];
+    while (queue.length) for (const to of edges.get(queue.shift()!) ?? []) if (!keep.has(to)) { keep.add(to); queue.push(to); }
+  }
+  const node = (key: string) => id(key.slice(0, key.lastIndexOf('.')), key.slice(key.lastIndexOf('.') + 1));
+  const lines = ['flowchart LR'];
+  for (const m of model.modules) {
+    const keys = [...keep].filter(k => k.startsWith(`${m.name}.`));
+    if (!keys.length) continue;
+    lines.push(`  subgraph ${id(m.name, '').replace(/_$/, '')}["${label(m.name)}"]`);
+    for (const k of keys) lines.push(`    ${node(k)}["${label(k.slice(m.name.length + 1))}"]${members.has(k) ? ':::member' : ''}`);
+    lines.push('  end');
+  }
+  for (const from of keep) for (const to of edges.get(from) ?? []) if (keep.has(to)) lines.push(`  ${node(from)} --> ${node(to)}`);
+  lines.push('  classDef member fill:#fff,stroke-dasharray:4 3');
+  return lines.join('\n');
+}
