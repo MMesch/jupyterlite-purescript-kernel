@@ -1,0 +1,47 @@
+# The tests that run without a browser (npm test): unit tests, property tests of the dependency
+# graphs, and the property test of the REPL core (the released purs-repl-core.wasm named in
+# repl-core/RELEASE, with the precompiled core set from ./build.sh) against a model of what cells
+# mean. The browser tests (test/*.mjs without .test) need a built site and Chromium; they are run
+# locally.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: JupyterLab (for the extension build)
+        # the same pins as environment.yml
+        run: pip install 'jupyterlab>=4.6.5,<4.7'
+
+      - name: purs-repl-core.wasm from its release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/fetch-repl-core.sh
+
+      - name: Build (TypeScript, bundle, precompiled core set)
+        run: |
+          npm ci
+          ./build.sh
+
+      - name: npm test
+        run: npm test
