@@ -48,6 +48,11 @@ imported by other cells; `%%js Name` gives it a foreign module (for `foreign imp
 | `%deps on\|off\|status` | dependency view (see below; also the command "Show PureScript Cell Dependencies") |
 | `%help` | help |
 
+Editing: **Tab** completes names in scope (from imports and earlier cells), names of a module
+after its alias (`Ref.mo`), module names after `import` (also core modules not loaded yet),
+directives after `:`, and record fields after a record-typed name (`person.na`, from its type).
+**Shift+Tab** shows the type of the name under the cursor (or its kind, for a type).
+
 JS interop example (p5, drawn into the cell's output, which `Kernel.Output.element` returns):
 
 ```

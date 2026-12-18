@@ -25,6 +25,15 @@ assert.ok(c.matches.includes('Data.Maybe') && c.cursor_start === 7, JSON.stringi
 // core modules whose interfaces are not loaded yet are offered too
 c = await complete('import Data.Argonaut.Co');
 assert.ok(c.matches.includes('Data.Argonaut.Core') && c.cursor_start === 7, JSON.stringify(c));
+// record fields, from the record's type
+assert.equal(await exec('person = { name: "Alice", born: 1990, address: { city: "Springfield", zip: 12345 } }'), 'ok');
+c = await complete('person.na');
+assert.deepEqual([c.matches, c.cursor_start], [['name'], 7]);
+c = await complete('person.');
+assert.deepEqual(c.matches, ['address', 'born', 'name']);
+c = await complete('show person.address.c');
+assert.deepEqual([c.matches, c.cursor_start], [['city'], 20]);
+console.log('record completion ok:', JSON.stringify((await complete('person.')).matches));
 console.log('completion ok:', JSON.stringify((await complete('map squ')).matches));
 
 let i = await inspect('map squareAll xs', 6);

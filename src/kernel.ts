@@ -6,6 +6,7 @@ import { PathExt } from '@jupyterlab/coreutils';
 import { BaseKernel, type IKernel } from '@jupyterlite/services';
 
 import { formatCompileError, summarizeCompileError, summarizeRuntimeError } from './errors';
+import { recordLabels } from './records';
 import type { IInputContext, IKernelHost, IKernelPlugin, IReplResult, KernelPluginFactory } from './plugins';
 import { RUN_MIME, mapStack, runs } from './runner';
 import { Runtime, type Modules } from './runtime';
@@ -495,9 +496,25 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     const empty = { matches: [], cursor_start: cursor, cursor_end: cursor, metadata: {}, status: 'ok' as const };
     if (code.trimStart().startsWith('%')) return empty;
     await this._ready;
-    const r = await this._call({ type: 'complete', text: code.slice(lineStart, cursor) });
+    const line = code.slice(lineStart, cursor);
+    // record fields: `person.na` (a lowercase name, so not a module) completes from its type
+    const access = line.match(/(?:^|[^\w'.])([a-z_][\w']*(?:\.[a-z_][\w']*)*)\.([a-z_][\w']*)?$/);
+    if (access) {
+      const labels = await this._recordLabels(access[1]);
+      const prefix = access[2] ?? '';
+      if (labels.length) {
+        return { ...empty, matches: labels.filter(l => l.startsWith(prefix)), cursor_start: cursor - prefix.length };
+      }
+    }
+    const r = await this._call({ type: 'complete', text: line });
     if (!r.ok || !r.completions) return empty;
     return { ...empty, matches: r.completions.matches, cursor_start: lineStart + r.completions.start };
+  }
+
+  /** The labels of a record-typed expression (`person`, `person.address`); [] if it is no record. */
+  private async _recordLabels(expr: string): Promise<string[]> {
+    const r = await this._call({ type: 'input', text: `:type ${expr}` });
+    return r.ok && r.output ? recordLabels(r.output) : [];
   }
 
   /** Shift+Tab: the type (or kind) of the name under the cursor. */
