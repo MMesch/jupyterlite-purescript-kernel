@@ -3,7 +3,8 @@
 > **This project is in an experimental stage.** It is developed with the assistance of different
 > AI agents, mainly Claude Opus 5.5.
 >
-> Alpha: released on PyPI as a pre-release. BSD-3-Clause (see `LICENSE`). The built assets ship
+> On PyPI since 0.1.0; as a 0.x version it may still change between releases (see
+> `CHANGELOG.md`). BSD-3-Clause (see `LICENSE`). The built assets ship
 > `THIRD-PARTY-LICENSES.txt` (compiler and Haskell libraries, wasi-libc, compiler-rt,
 > PureScript packages, browser_wasi_shim); `repl-core/app-repl/Main.hs` adapts parts of
 > PureScript's REPL code (`repl-core/LICENSE.purescript`).
@@ -19,7 +20,7 @@ kernel.
 For your own JupyterLite site (JupyterLite 0.8, JupyterLab 4.6):
 
 ```sh
-pip install --pre jupyterlite-purescript-kernel
+pip install jupyterlite-purescript-kernel
 jupyter lite build
 ```
 
@@ -327,9 +328,10 @@ PyPI trusted publishing:
 - run it by hand (Actions → Release → Run workflow): publishes to **TestPyPI**, a dry run;
 - push a tag `v<version>` matching `version` in `package.json`: publishes to **PyPI**.
 
-Versions are pre-releases for now: `package.json` has `0.1.0-alpha.1`, which becomes the Python
-version `0.1.0a1` (tag `v0.1.0-alpha.1`). pip only installs pre-releases when asked:
-`pip install --pre jupyterlite-purescript-kernel` or `pip install jupyterlite-purescript-kernel==0.1.0a1`.
+Versions: `version` in `package.json` (`0.1.0`, tag `v0.1.0`) is also the Python version. A
+pre-release (`0.2.0-alpha.1`, Python `0.2.0a1`, tag `v0.2.0-alpha.1`) is installed by pip only
+when asked (`pip install --pre ...` or the exact version). Before tagging, add the release to
+`CHANGELOG.md`.
 
 Once, on pypi.org and test.pypi.org: add this repository as a trusted publisher of the project
 `jupyterlite-purescript-kernel` (workflow `release.yml`, environments `pypi` / `testpypi`).

@@ -1,6 +1,6 @@
 {
   "name": "jupyterlite-purescript-kernel",
-  "version": "0.1.0-alpha.6",
+  "version": "0.1.0",
   "description": "PureScript kernel for JupyterLite: the PureScript compiler as WebAssembly in the browser",
   "license": "BSD-3-Clause",
   "author": "jupyterlite-purescript-kernel contributors",
