@@ -39,9 +39,9 @@ export class DependencyGraph {
     return this._nodes.size;
   }
 
-  /** All cells (for the dependency view). */
+  /** All cells (for the dependency view), in the order they first ran. */
   cells(): (ICellDeps & { id: string })[] {
-    return [...this._nodes.values()].map(({ seq: _, ...cell }) => cell);
+    return [...this._nodes.values()].sort((a, b) => a.seq - b.seq).map(({ seq: _, ...cell }) => cell);
   }
 
   has(id: string): boolean {

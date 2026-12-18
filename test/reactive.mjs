@@ -64,6 +64,30 @@ await run(4);
 await settle();
 assert.equal(await stale(2), true, 'area * 2.0 stale after deleting area');
 console.log('after deleting area: area * 2.0 stale:', await stale(2));
+
+// effects through a shared handle: running Ref.modify again makes the later Ref.read stale
+async function add(src) {
+  const i = await b.evaluate(`(async () => { __nb.content.activeCellIndex = ${cells}.length - 1;
+    await jupyterapp.commands.execute("notebook:insert-cell-below"); return __nb.content.activeCellIndex; })()`);
+  await setSource(i, src);
+  await run(i);
+  await settle();
+  return i;
+}
+await add('import Effect.Ref as Ref');
+const make = await add('counter <- Ref.new 0');
+const modify = await add('Ref.modify (_ + 1) counter');
+const read = await add('Ref.read counter');
+assert.match(await text(read), /^1\n/);
+assert.equal(await stale(read), false);
+await run(modify);
+await settle();
+assert.match(await text(modify), /^2\n/);
+assert.equal(await stale(read), true, 'Ref.read stale after Ref.modify ran again');
+assert.equal(await stale(make), false, 'the cell that created the Ref is not affected');
+await run(read);
+assert.match(await text(read), /^2\n/);
+console.log('effect through a handle: Ref.read went stale after Ref.modify, then read', (await text(read)).trim());
 console.log('reactive checks passed');
 b.close();
 process.exit(0);

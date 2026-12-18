@@ -19,7 +19,11 @@ always follow the code, not the order cells happened to run in.
 4. Imports and instances have no name to depend on: when a cell's **imports change** or it
    defines **instances**, every cell not upstream of it is affected (conservative; recomputing
    pure cells is safe). Re-running a cell with unchanged imports affects only its name users.
-5. **Deleting** a cell drops its definitions from the REPL; the cells that used them go stale.
+5. **Effects through a shared handle**: when an Effect cell runs, the Effect cells after it that
+   touch the same handle (a value of an opaque foreign type, e.g. a `Ref`: the dependency view's
+   effect edges, `view.ts`) go stale: `Ref.modify (_ + 1) counter` makes a later
+   `Ref.read counter` stale.
+6. **Deleting** a cell drops its definitions from the REPL; the cells that used them go stale.
 
 Cells enter the graph when they run in reactive mode (run all cells once after `%reactive on`).
 

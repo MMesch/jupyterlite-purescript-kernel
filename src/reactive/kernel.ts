@@ -8,6 +8,7 @@
 // sends the graph for the view.
 import type { IInputContext, IKernelHost, IKernelPlugin, IReplResult } from '../plugins';
 import { DependencyGraph, type ICellDeps } from './graph';
+import { viewEdges } from './view';
 
 export const COMM_TARGET = 'purescript.reactive';
 /** execute-request metadata on re-runs the frontend makes for a propagation */
@@ -139,13 +140,13 @@ class ReactiveKernel implements IKernelPlugin {
     // a module cell changes what importing cells mean, like changed imports or instances
     const global = (known && ctx.kind === 'module') || importsChanged || deps.instances;
     const affected = this._graph.affected(id, [...new Set([...before, ...deps.defines])], global);
-    if (!affected.length) return;
     const effectful = (cell: string) => this._graph.deps(cell)?.effectful ?? false;
-    this._send({
-      type: 'propagate',
-      run: affected.filter(cell => !effectful(cell)),
-      stale: affected.filter(effectful)
-    });
+    // an effect may have changed state behind a handle (a Ref, ...): the effect cells after it
+    // that touch the same handle show old results now
+    const afterEffect = deps.effectful ? this._effectDependents(id) : [];
+    const stale = [...new Set([...affected.filter(effectful), ...afterEffect])];
+    if (!affected.length && !stale.length) return;
+    this._send({ type: 'propagate', run: affected.filter(cell => !effectful(cell)), stale });
   }
 
   /**
@@ -169,6 +170,23 @@ class ReactiveKernel implements IKernelPlugin {
     }
     if (changed) this._sendGraph();
     if (stale.size) this._send({ type: 'propagate', run: [], stale: [...stale] });
+  }
+
+  /** Effect cells after this one through shared handles (the view's effect edges), transitively. */
+  private _effectDependents(id: string): string[] {
+    const edges = viewEdges(this._graph.cells()).filter(e => e.kind === 'effect');
+    const found = new Set<string>();
+    const queue = [id];
+    while (queue.length) {
+      const at = queue.shift()!;
+      for (const e of edges) {
+        if (e.from === at && e.to !== id && !found.has(e.to)) {
+          found.add(e.to);
+          queue.push(e.to);
+        }
+      }
+    }
+    return [...found];
   }
 
   private _setEnabled(enabled: boolean): void {
