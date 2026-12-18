@@ -298,7 +298,8 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     const r = await this._compileModule(name, purs);
     await this._after(ctx, r);
     if (!r.ok) return this._compileError(r.errors ?? r.log ?? 'error');
-    return this._text(`module ${name} compiled\n`);
+    // e.g. names the session no longer imports because the module stopped exporting them
+    return this._text(`module ${name} compiled\n${r.output ?? ''}`);
   }
 
   /** Compile a module (with its foreign JS, if any) and keep its JS for runs. */

@@ -68,7 +68,7 @@ import Data.ByteString.Lazy qualified as BL
 import Data.IORef (IORef, atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.Bifunctor (bimap)
 import Data.Char (isAlphaNum, isDigit)
-import Data.List (isPrefixOf, nub)
+import Data.List (isPrefixOf, nub, partition)
 import Data.List (foldl', sort)
 import Data.List.NonEmpty qualified as NE
 import Data.Map qualified as M
@@ -308,15 +308,63 @@ compileModule file foreignFile = do
       st <- readIORef stateRef
       let mn = P.getModuleName m
           others = filter (\(m', _) -> P.getModuleName m' /= mn) (psciLoadedExterns st)
+          -- modules that import it (directly or not), e.g. cell modules using an earlier version:
+          -- they are not part of its compile (they would need it), and come after it again
+          dependents = importersOf mn (map snd others)
+          (independent, dependent) = partition (\(m', _) -> P.getModuleName m' `S.notMember` dependents) others
           foreigns = maybe M.empty (M.singleton mn) foreignFile
       resetNamesEnv
-      r <- runMake (rebuild (map snd others) foreigns m)
+      r <- runMake (rebuild (map snd independent) foreigns m)
       case r of
         Left errs -> pure (failed (errorsText errs))
         Right (ext, _) -> do
-          writeIORef stateRef (withLoaded (const (others ++ [(m, ext)])) st)
+          -- those built against the old version keep it (like a redefinition) as long as they
+          -- still fit the new one; one that does not (it imported a name that is gone) is dropped,
+          -- with its import in the session
+          kept <- fitting (map snd independent ++ [ext]) dependent
+          let dropped = S.fromList [ P.getModuleName m' | (m', _) <- dependent ] S.\\ S.fromList [ P.getModuleName m' | (m', _) <- kept ]
+              -- imports of the module in the session that name what it no longer exports
+              exported = S.fromList (concatMap refKeys (P.efExports ext))
+              fits ref = all (`S.member` exported) (refKeys ref)
+              adjust im@(i, ty, q)
+                | i /= mn = (im, [])
+                | otherwise = case ty of
+                    P.Explicit refs -> ((i, P.Explicit (filter fits refs), q), filter (not . fits) refs)
+                    P.Hiding refs -> ((i, P.Hiding (filter fits refs), q), [])
+                    P.Implicit -> (im, [])
+              adjusted = map adjust (psciImportedModules st)
+              gone = nub [ keyText k | (_, refs) <- adjusted, r <- refs, k <- refKeys r ]
+          resetNamesEnv
+          writeIORef stateRef
+            . withImports (const [ im | (im@(i, _, _), _) <- adjusted, i `S.notMember` dropped ])
+            . withLoaded (const (independent ++ [(m, ext)] ++ kept))
+            $ st
           js <- emitted mn
-          pure ok { rJs = Just (M.singleton (P.runModuleName mn) js) }
+          pure ok { rJs = Just (M.singleton (P.runModuleName mn) js)
+                  , rOutput = [ "no longer imported from " <> T.unpack (P.runModuleName mn) <> " (not exported any more): "
+                                <> T.unpack (T.intercalate ", " gone) <> "\n" | not (null gone) ] }
+
+-- | The modules among these that import mn, directly or through others.
+importersOf :: P.ModuleName -> [P.ExternsFile] -> S.Set P.ModuleName
+importersOf mn exts = go (S.singleton mn)
+  where
+  go found =
+    let more = S.fromList [ P.efModuleName e | e <- exts, P.efModuleName e `S.notMember` found
+                          , any ((`S.member` found) . P.eiModule) (P.efImports e) ]
+    in if S.null more then S.delete mn found else go (found <> more)
+
+-- | The modules (in order) whose interfaces still fit on top of base; the others are left out.
+fitting :: [P.ExternsFile] -> [(P.Module, P.ExternsFile)] -> IO [(P.Module, P.ExternsFile)]
+fitting base candidates = do
+  start <- runMake (fmap fst . runWriterT $ foldM P.externsEnv P.primEnv base)
+  either (const (pure [])) (`go` candidates) start
+  where
+  go _ [] = pure []
+  go env ((m, e) : rest) = do
+    r <- runMake (fmap fst . runWriterT $ P.externsEnv env e)
+    case r of
+      Right env' -> ((m, e) :) <$> go env' rest
+      Left _ -> go env rest
 
 -- | A part of an input: one of purs repl's commands, or `x <- action`.
 data Input = Cmd Command | Bind P.Ident P.Expr

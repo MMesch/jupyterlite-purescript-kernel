@@ -38,6 +38,9 @@ class ReactiveKernel implements IKernelPlugin {
   private _graph = new DependencyGraph();
   /** each cell's imports, to tell whether a re-run changed them */
   private _imports = new Map<string, string>();
+  /** modules compiled so far (by file): compiling one again changes what importing cells mean,
+   *  also when another cell does it (a %%js cell recompiles its module) */
+  private _modules = new Set<string>();
 
   constructor(private _host: IKernelHost) {}
 
@@ -137,8 +140,10 @@ class ReactiveKernel implements IKernelPlugin {
     if (!this._enabled) return;
     // a re-run the frontend makes for a propagation: the plan already covers its dependents
     if (ctx.metadata[PROPAGATE]) return;
-    // a module cell changes what importing cells mean, like changed imports or instances
-    const global = (known && ctx.kind === 'module') || importsChanged || deps.instances;
+    // a module compiled again changes what importing cells mean, like changed imports or instances
+    const moduleAgain = ctx.kind === 'module' && (known || this._modules.has(ctx.file));
+    if (ctx.kind === 'module') this._modules.add(ctx.file);
+    const global = moduleAgain || importsChanged || deps.instances;
     const affected = this._graph.affected(id, [...new Set([...before, ...deps.defines])], global);
     const effectful = (cell: string) => this._graph.deps(cell)?.effectful ?? false;
     // an effect may have changed state behind a handle (a Ref, ...): the effect cells after it
@@ -207,6 +212,7 @@ class ReactiveKernel implements IKernelPlugin {
     if (this._tracking) return;
     this._graph = new DependencyGraph();
     this._imports.clear();
+    this._modules.clear();
   }
 
   private _sendGraph(): void {
