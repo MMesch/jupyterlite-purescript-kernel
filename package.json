@@ -48,6 +48,7 @@
   "devDependencies": {
     "@bjorn3/browser_wasi_shim": "0.4.2",
     "@jupyter/builder": "^1.4.0",
+    "fast-check": "^5.0.1",
     "typescript": "~5.9.0"
   },
   "jupyterlab": {
