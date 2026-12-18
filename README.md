@@ -210,6 +210,13 @@ pure cells that depend on it (in dependency order) and marks `Effect`/`Aff` cell
 instead of re-running them. Every name is defined by one cell; cycles are refused. Details:
 [src/reactive/README.md](src/reactive/README.md).
 
+## AI assistants
+
+`skills/purescript-notebook/SKILL.md` teaches an AI assistant how this kernel works (cells,
+magics, packages, output, interop, common type errors). JupyterLite AI reads skills from the
+site's or project's files: copy the folder to `_agents/skills/purescript-notebook/` in the
+contents.
+
 ## Debugging
 
 - Compile errors name the cell: `at cells/cell-5.purs:2:5` is cell [5], line 2, column 5.

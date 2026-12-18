@@ -69,3 +69,15 @@ test('call graph from a root: only what it reaches', () => {
   assert.doesNotMatch(g, /persist|save/);
   assert.throws(() => callGraph(model, corefns, 'nope'), /no function nope/);
 });
+
+test('call graph: no bindings the compiler made (common subexpressions, no source span)', () => {
+  const span = start => ({ sourceSpan: { start, end: start } });
+  const shop = corefns.Shop;
+  const withFloat = {
+    ...corefns,
+    Shop: { ...shop, decls: [...shop.decls, { identifier: 'eq1', annotation: span([0, 0]), expression: { type: 'Var', value: { moduleName: ['Shop'], identifier: 'total' } } }] },
+  };
+  const g = callGraph(model, withFloat);
+  assert.doesNotMatch(g, /eq1/);
+  assert.ok(g.includes('Shop_total['));
+});

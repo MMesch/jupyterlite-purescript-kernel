@@ -136,10 +136,16 @@ export function moduleGraph(model: IModel): string {
   return lines.join('\n');
 }
 
+interface IBind {
+  identifier?: string;
+  expression?: any;
+  annotation?: { sourceSpan?: { start: number[] } };
+}
+
 /** A module's CoreFn as the compiler writes it (corefn.json); only the parts read here. */
 export interface ICoreFn {
   moduleName: string[];
-  decls: { identifier?: string; expression?: any; binds?: { identifier: string; expression: any }[] }[];
+  decls: (IBind & { binds?: IBind[] })[];
 }
 
 const cellModule = /^PSCI\.Cell(\d+)$/;
@@ -161,6 +167,11 @@ function references(expression: unknown, found = new Set<string>()): Set<string>
   return found;
 }
 
+const generated = (d: IBind) => {
+  const start = d.annotation?.sourceSpan?.start;
+  return !!start && start[0] === 0 && start[1] === 0;
+};
+
 /**
  * A Mermaid flowchart of which top-level function calls (refers to) which, in the model's modules
  * (the notebook's definitions as Notebook, each in its latest version); calls into libraries are
@@ -177,12 +188,15 @@ export function callGraph(model: IModel, corefns: Record<string, ICoreFn>, root?
     const module = modelModule(name);
     if (!own.has(module)) continue;
     const cell = Number(cellModule.exec(name)?.[1] ?? 0);
-    const binds = core.decls.flatMap<{ identifier?: string; expression?: any }>(d => d.binds ?? [d]);
+    const binds = core.decls.flatMap<IBind>(d => d.binds ?? [d]);
     for (const d of binds) {
       const id = d.identifier ?? '';
       const key = `${module}.${id}`;
       // values start lowercase (constructors, also of newtypes, uppercase); no compiler internals
       if (!/^[a-z_]/.test(id) || id.includes('$') || instances.has(key)) continue;
+      // no bindings the compiler made (its common subexpression pass floats class member lookups
+      // like `eq1 = eq dict` to the top level); they have no place in the source
+      if (generated(d)) continue;
       if (module === 'Notebook' && !visible.has(key) && !members.has(key)) continue;  // shadowed
       if ((decls.get(key)?.cell ?? -1) < cell) decls.set(key, { expression: d.expression, cell });
     }
