@@ -29,6 +29,28 @@ export interface IFileAccess {
 
 const VERSION = '0.15.17';
 
+/** Progress of %install from the worker: downloads, then make (one message per module). */
+interface IProgress {
+  phase: 'fetch' | 'compile';
+  done: number;
+  total: number;
+  bytes?: number;
+  module?: string;
+}
+
+function bar(done: number, total: number, width = 24): string {
+  const full = total > 0 ? Math.round((width * Math.min(done, total)) / total) : 0;
+  return '█'.repeat(full) + '░'.repeat(width - full);
+}
+
+function progressText(p: IProgress): string {
+  if (p.phase === 'fetch') {
+    const kib = ((p.bytes ?? 0) / 1024).toFixed(0);
+    return `${bar(p.done, p.total)} downloading ${p.done}/${p.total} package(s), ${kib} KiB`;
+  }
+  return `${bar(p.done, p.total)} compiling ${p.done}/${p.total} ${p.module ?? ''}`;
+}
+
 const HELP = `PureScript kernel (purs ${VERSION} compiled to WebAssembly)
 
 Cells work like \`purs repl\`: imports and declarations are kept, an expression is evaluated
@@ -66,7 +88,7 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
   private _assetsUrl: string;
   private _worker: Worker;
   private _ready: Promise<void>;
-  private _pending = new Map<number, (r: any) => void>();
+  private _pending = new Map<number, { resolve: (r: any) => void; progress?: (p: IProgress) => void }>();
   private _nextId = 0;
   private _imports: Record<string, string> = {};
   /** emitted JS of installed packages and module cells (not in the static core output) */
@@ -89,7 +111,12 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     this._assetsUrl = options.assetsUrl;
     this._worker = new Worker(new URL('worker.js', this._assetsUrl), { type: 'module' });
     this._worker.onmessage = ({ data }) => {
-      this._pending.get(data.id)?.(data);
+      const pending = this._pending.get(data.id);
+      if (data.progress) {
+        pending?.progress?.(data.progress);
+        return;
+      }
+      pending?.resolve(data);
       this._pending.delete(data.id);
     };
     this._ready = this._call({ type: 'init' }).then(r => {
@@ -120,12 +147,47 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
     super.dispose();
   }
 
-  private _call(msg: object): Promise<any> {
+  private _call(msg: object, progress?: (p: IProgress) => void): Promise<any> {
     return new Promise(resolve => {
       const id = this._nextId++;
-      this._pending.set(id, resolve);
+      this._pending.set(id, { resolve, progress });
       this._worker.postMessage({ id, ...msg });
     });
+  }
+
+  /**
+   * A line in the cell's output that is updated in place (update_display_data), e.g. a progress
+   * bar; shown with the first update, at most every 150 ms (the last text always).
+   */
+  private _liveLine(): { update(text: string): void; finish(text: string): void } {
+    const display_id = `purescript-progress-${Math.random().toString(36).slice(2)}`;
+    let shown = false;
+    let last = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let latest = '';
+    const send = () => {
+      timer = undefined;
+      last = performance.now();
+      const content = { data: { 'text/plain': latest }, metadata: {}, transient: { display_id } };
+      if (shown) this.updateDisplayData(content);
+      else this.displayData(content);
+      shown = true;
+    };
+    return {
+      update: (text: string) => {
+        latest = text;
+        if (timer) return;
+        const wait = 150 - (performance.now() - last);
+        if (wait <= 0) send();
+        else timer = setTimeout(send, wait);
+      },
+      finish: (text: string) => {
+        if (!shown && !timer) return;  // nothing was shown: no need for a final state
+        if (timer) clearTimeout(timer);
+        latest = text;
+        send();
+      }
+    };
   }
 
   async kernelInfoRequest(): Promise<KernelMessage.IInfoReplyMsg['content']> {
@@ -312,15 +374,27 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
   private async _install(names: string[]): Promise<KernelMessage.IExecuteReplyMsg['content']> {
     if (!names.length) return this._error('UsageError', 'usage: %install PACKAGE ...');
     const t0 = performance.now();
-    const fetched: IReplResult = await this._call({ type: 'install', packages: names });
-    if (!fetched.ok) return this._error('InstallError', fetched.log ?? 'error');
+    const line = this._liveLine();
+    const show = (p: IProgress) => line.update(progressText(p));
+    const fetched: IReplResult = await this._call({ type: 'install', packages: names }, show);
+    if (!fetched.ok) {
+      line.finish('download failed');
+      return this._error('InstallError', fetched.log ?? 'error');
+    }
     if (fetched.log) this.stream({ name: 'stdout', text: fetched.log + '\n' });
     if (!fetched.installed?.length) return this._ok();
-    const r: IReplResult = await this._call({ type: 'load' });
+    let compiled = 0;
+    const r: IReplResult = await this._call({ type: 'load' }, p => {
+      compiled = Math.max(compiled, p.done);
+      show(p);
+    });
     if (!r.ok) {
+      line.finish('compile failed');
       await this._call({ type: 'rollback' });
       return this._error('InstallError', r.errors ?? r.log ?? 'error');
     }
+    line.finish(`${bar(1, 1)} done: ${fetched.installed.length} package(s)` +
+      (compiled ? `, ${compiled} module(s) compiled` : ''));
     await this._call({ type: 'commit' });
     this._installed = r.js ?? {};
     const secs = ((performance.now() - t0) / 1000).toFixed(1);

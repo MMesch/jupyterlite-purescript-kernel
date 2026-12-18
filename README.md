@@ -37,7 +37,7 @@ imported by other cells; `%%js Name` gives it a foreign module (for `foreign imp
 
 | | |
 |---|---|
-| `%install PKG ...` | install packages (with dependencies) from the registry, versions from package set 87.0.0 |
+| `%install PKG ...` | install packages (with dependencies) from the registry, versions from package set 87.0.0; a progress line shows downloads and compiled modules |
 | `%install-js NAME URL` | `import x from "NAME"` in `%%js` cells loads the ES module at URL |
 | `%%js NAME` | the rest of the cell is the foreign module of module NAME |
 | `%load PATH ...` | compile modules from files next to the notebook (`Foo.purs`, with `Foo.js` as its foreign module); a directory loads all `.purs` files in it, in dependency order |

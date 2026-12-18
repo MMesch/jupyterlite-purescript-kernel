@@ -16,7 +16,18 @@ async function run(i) {
   await b.waitFor(`${cells}[${i}].model.executionCount != null && __nb.sessionContext.session.kernel.status === "idle"`, `cell ${i}`);
   return ((Date.now() - t0) / 1000).toFixed(1);
 }
+// record what the progress line shows while %install runs
+await b.evaluate(`window.__progress = []; setInterval(() => {
+  const t = ${cells}[0].model.outputs.toJSON().find(o => o.output_type === "display_data")?.data?.["text/plain"];
+  if (t && window.__progress.at(-1) !== t) window.__progress.push(t);
+}, 50); 0`);
 const secs = await run(0);
+const shown = await b.evaluate(`window.__progress`);
+console.log(`progress line: ${shown.length} states, e.g.`);
+for (const t of [shown[1], shown[Math.floor(shown.length / 2)], shown.at(-1)]) console.log('   ', t);
+assert.ok(shown.some(t => /downloading \d+\/\d+ package/.test(t)), 'download progress');
+assert.ok(shown.some(t => /compiling \d+\/\d+ \S+/.test(t)), 'compile progress');
+assert.match(shown.at(-1), /done: \d+ package\(s\), \d+ module\(s\) compiled/);
 console.log("[0] install halogen (" + secs + " s):", JSON.stringify((await text(0)).trim()));
 assert.match(await text(0), /installed .*halogen@/);
 console.log(`[1] module Counter (${await run(1)} s):`, (await text(1)).trim());

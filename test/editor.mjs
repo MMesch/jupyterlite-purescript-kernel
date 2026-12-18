@@ -22,6 +22,9 @@ c = await complete('xs = 1\nmap squ');
 assert.deepEqual([c.matches, c.cursor_start], [['squareAll'], 11]);
 c = await complete('import Data.Ma');
 assert.ok(c.matches.includes('Data.Maybe') && c.cursor_start === 7, JSON.stringify(c));
+// core modules whose interfaces are not loaded yet are offered too
+c = await complete('import Data.Argonaut.Co');
+assert.ok(c.matches.includes('Data.Argonaut.Core') && c.cursor_start === 7, JSON.stringify(c));
 console.log('completion ok:', JSON.stringify((await complete('map squ')).matches));
 
 let i = await inspect('map squareAll xs', 6);

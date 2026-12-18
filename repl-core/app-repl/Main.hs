@@ -89,6 +89,7 @@ import Language.PureScript.Interactive.Types
 import Deps (Analysis, analyze, isEffectful)
 import System.Directory (doesFileExist)
 import System.FilePath ((</>))
+import System.IO (hFlush, stdout)
 import System.Console.Haskeline.Completion (Completion(..))
 import Control.Monad.Trans.Reader (runReaderT)
 import System.IO.Unsafe (unsafePerformIO)
@@ -187,7 +188,13 @@ runMake mk = fst <$> P.runMake options mk
 -- | Make actions writing to modulesDir; foreign modules from the given map.
 actions :: M.Map P.ModuleName (Either P.RebuildPolicy FilePath) -> M.Map P.ModuleName FilePath -> P.MakeActions P.Make
 actions filePathMap foreigns =
-  (P.buildMakeActions modulesDir filePathMap foreigns False) { P.progress = const (pure ()) }
+  (P.buildMakeActions modulesDir filePathMap foreigns False) { P.progress = report }
+  where
+  -- one line per compiled module on stdout ("@progress 37 210 Halogen.Query"); the worker
+  -- forwards it to the kernel while make is still running (progress of %install)
+  report (P.CompilingModule mn index) = liftIO $ do
+    putStrLn ("@progress " <> maybe "0 0" (\(i, n) -> show i <> " " <> show n) index <> " " <> T.unpack (P.runModuleName mn))
+    hFlush stdout
 
 -- | Parse and make modules (cached output in modulesDir is reused), replacing the loaded set.
 -- Modules compiled from module cells stay loaded unless a file defines the same module.

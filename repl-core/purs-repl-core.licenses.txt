@@ -1,4 +1,4 @@
-Third-party licences of purs-repl-core.wasm (sha256 1d81191afe6cac3fd6f3db404a38ed25bf17079173f7ecd3fc8612886586ae29).
+Third-party licences of purs-repl-core.wasm (sha256 ca1a1838ecdc5df3a6693e8e0aa6108b0b4ccd03def20cbacb75e3af3061cf05).
 It links the Haskell packages below (compiled to WebAssembly by GHC), the wasi-libc C library
 and LLVM's compiler-rt builtins. 126 Haskell packages.
 

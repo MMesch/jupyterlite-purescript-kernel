@@ -55,6 +55,7 @@ const have = new Map();    // package name -> version (core and installed)
 let batches = [];          // installs: {packages: [name], paths: [.purs], modules: [name]}
 // Core modules' interfaces are loaded on demand: at startup what `import Prelude` and the REPL
 // need, later the modules an input imports (with their imports). After a make (install) all are.
+let progress = null;       // reports progress of the running install/load to the kernel
 let coreOrder = [];        // core modules in dependency order
 let coreImports = {};      // core module -> modules it imports
 const loaded = new Set();  // core modules whose interfaces the REPL core has
@@ -74,6 +75,18 @@ function ensure(modules) {
   const r = step({ cmd: 'loadExterns', modules: coreOrder.filter(m => todo.has(m)) });
   if (r.ok) for (const m of todo) loaded.add(m);
   return r;
+}
+
+/** Completions; after `import` (or `:browse`) also the core modules not loaded yet. */
+function complete(text) {
+  const r = step({ cmd: 'complete', text });
+  const m = text.match(/^\s*(?:import|:browse)\s+([A-Z][\w.]*)?$/);
+  if (!m || allLoaded || !r.ok) return r;
+  const prefix = m[1] ?? '';
+  const known = new Set(r.completions?.matches ?? []);
+  const more = coreOrder.filter(mod => mod.startsWith(prefix) && !known.has(mod)).sort();
+  const start = text.length - prefix.length;
+  return { ...r, completions: { start, matches: [...(r.completions?.matches ?? []), ...more] } };
 }
 
 /** The modules a text imports (also `:browse M`). */
@@ -141,7 +154,12 @@ async function init() {
   }
   writeFile('repl/.keep', new Uint8Array());
   lap('filesystem');
-  const out = ConsoleStdout.lineBuffered(line => stdout.push(line));
+  // "@progress i n Module" lines (make, see Main.hs) go to the request that reports progress
+  const out = ConsoleStdout.lineBuffered(line => {
+    const m = line.match(/^@progress (\d+) (\d+) (.+)$/);
+    if (m) progress?.({ phase: 'compile', done: +m[1], total: +m[2], module: m[3] });
+    else stdout.push(line);
+  });
   const fds = [new OpenFile(new File([])), out, out, new PreopenDirectory('.', root)];
   const wasi = new WASI(['purs-repl-core'], [], fds);
   const instance = await WebAssembly.instantiate(wasm, { wasi_snapshot_preview1: wasi.wasiImport });
@@ -292,10 +310,20 @@ async function install(names) {
     if (have.has(name)) log.push(`${name}@${have.get(name)} is already installed`);
   }
   // {name, version, sources: {path: bytes}, modules: [name], outputs?: {path: bytes}, cache?: {}}
+  let done = 0, bytes = 0;
+  const fetched = () => progress?.({ phase: 'fetch', done, total: todo.size, bytes });
+  if (todo.size) fetched();
   const pkgs = await Promise.all([...todo].map(async ([name, version]) => {
     const stored = await loadPackage(name, version);
-    if (stored) return { ...stored, restored: true };
+    if (stored) {
+      done++;
+      fetched();
+      return { ...stored, restored: true };
+    }
     const { files, size } = await fetchPackage(name, version);
+    done++;
+    bytes += size;
+    fetched();
     const sources = {};
     for (const [path, data] of Object.entries(files)) {
       // tarballs unpack to <name>-<version>/; only src/ is compiled
@@ -328,10 +356,10 @@ async function install(names) {
   batches.push(batch);
 
   const restored = pkgs.filter(p => p.restored);
-  const fetched = pkgs.filter(p => !p.restored);
-  if (fetched.length) {
-    const kib = fetched.reduce((n, p) => n + p.size, 0) / 1024;
-    log.push(`fetched ${fetched.length} package(s) from the registry, ${kib.toFixed(0)} KiB`);
+  const downloaded = pkgs.filter(p => !p.restored);
+  if (downloaded.length) {
+    const kib = downloaded.reduce((n, p) => n + p.size, 0) / 1024;
+    log.push(`fetched ${downloaded.length} package(s) from the registry, ${kib.toFixed(0)} KiB`);
   }
   if (restored.length) log.push(`restored ${restored.length} package(s) from browser storage`);
   return { ok: true, installed: pkgs.map(p => `${p.name}@${p.version}`), log: log.join('\n') };
@@ -368,6 +396,9 @@ function rollback() {
 
 onmessage = async ({ data }) => {
   const t0 = performance.now();
+  progress = data.type === 'install' || data.type === 'load'
+    ? msg => postMessage({ id: data.id, progress: msg })
+    : null;
   try {
     const result = data.type === 'init' ? await init()
       : data.type === 'install' ? await install(data.packages)
@@ -378,7 +409,7 @@ onmessage = async ({ data }) => {
       : data.type === 'input' ? withImports(data.text, () => input(data.text, data.file, data.deps))
       : data.type === 'analyze' ? step({ cmd: 'analyze', text: data.text, file: data.file ?? null })
       : data.type === 'forget' ? step({ cmd: 'forget', names: data.names })
-      : data.type === 'complete' ? step({ cmd: 'complete', text: data.text })
+      : data.type === 'complete' ? complete(data.text)
       : { ok: false, log: `unknown request ${data.type}` };
     postMessage({ id: data.id, ...result, ms: performance.now() - t0 });
   } catch (e) {
