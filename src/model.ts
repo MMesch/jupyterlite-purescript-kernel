@@ -132,7 +132,7 @@ export function moduleGraph(model: IModel): string {
     }
   }
   for (const o of others) lines.push(`  ${node(o)}["${label(o)}"]:::other`);
-  lines.push('  classDef other fill:#eee,stroke:#bbb,color:#666');
+  lines.push('  classDef other stroke-dasharray:2 2,font-style:italic');
   return lines.join('\n');
 }
 
@@ -223,6 +223,6 @@ export function callGraph(model: IModel, corefns: Record<string, ICoreFn>, root?
     lines.push('  end');
   }
   for (const from of keep) for (const to of edges.get(from) ?? []) if (keep.has(to)) lines.push(`  ${node(from)} --> ${node(to)}`);
-  lines.push('  classDef member fill:#fff,stroke-dasharray:4 3');
+  lines.push('  classDef member stroke-dasharray:4 3');
   return lines.join('\n');
 }
