@@ -1,0 +1,105 @@
+# Build the GMP-free wasm32-wasi GHC 9.14 from source (scripts/build-ghc-wasm-native.sh: the
+# ghc-9.14 branch of the haskell-wasm GHC fork, native bignum backend) and publish its binary
+# distribution as a release asset, which nix/ghc-wasm-native.nix installs. Started by hand; it
+# takes hours. The build log of this workflow is the record of how the published GHC was built.
+# Not used yet: see the note in scripts/build-ghc-wasm-native.sh (Template Haskell hangs when building
+# purs-repl-core with it).
+name: build-ghc-wasm-native
+
+on:
+  workflow_dispatch:
+    inputs:
+      ghc_commit:
+        description: haskell-wasm/ghc commit to build (ghc-9.14 branch)
+        required: true
+        default: e60023aa947004b52afa729ddbbaad1b9d3a12ea
+      ghc_wasm_meta_rev:
+        description: ghc-wasm-meta revision for wasi-sdk and libffi-wasm (as in flake.lock)
+        required: true
+        default: 4890c0fd6025b961956f0371e25053c4d8500340
+
+permissions:
+  contents: write  # the release with the binary distribution
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      # no profiling libraries: not needed for purs-repl-core, and the build fits the job limit
+      FLAVOUR: release+native_bignum+no_profiled_libs
+      JOBS: 4
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Bootstrap tools (native GHC 9.12, cabal, alex, happy, autotools)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf automake libtool libnuma-dev zstd
+          ghcup install ghc 9.12.2 --set
+          ghcup install cabal latest --set
+          bindir=$(ghcup whereis bindir)
+          echo "$bindir" >> "$GITHUB_PATH"
+          export PATH="$bindir:$PATH"
+          cabal update
+          cabal install alex happy --installdir="$HOME/.local/bin" --overwrite-policy=always
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: wasi-sdk and libffi-wasm (ghc-wasm-meta ${{ inputs.ghc_wasm_meta_rev }})
+        env:
+          REV: ${{ inputs.ghc_wasm_meta_rev }}
+        run: |
+          curl -sfL "https://gitlab.haskell.org/haskell-wasm/ghc-wasm-meta/-/archive/$REV/ghc-wasm-meta-$REV.tar.gz" | tar xz
+          (cd "ghc-wasm-meta-$REV" && SKIP_GHC=1 PREFIX="$HOME/.ghc-wasm" ./setup.sh)
+          # the directories setup.sh's env file puts on PATH (wasi-sdk, wasmtime, ...)
+          (. "$HOME/.ghc-wasm/env" && echo "$PATH" | tr ':' '\n' | grep -F "$HOME/.ghc-wasm") >> "$GITHUB_PATH"
+
+      - name: Build GHC (hours)
+        run: |
+          ghc --version; alex --version; happy --version; wasm32-wasi-clang --version | head -1
+          scripts/build-ghc-wasm-native.sh "$RUNNER_TEMP/ghc" "$RUNNER_TEMP/ghc-wasm-native" "${{ inputs.ghc_commit }}"
+
+      - name: Smoke test (big integers without GMP)
+        run: |
+          cat > Main.hs <<'HS'
+          main :: IO ()
+          main = print (product [1..30 :: Integer])
+          HS
+          "$RUNNER_TEMP/ghc-wasm-native/bin/wasm32-wasi-ghc" -O Main.hs -o main.wasm
+          test "$(wasmtime main.wasm)" = 265252859812191058636308480000000
+          ! grep -q __gmpn_ main.wasm
+          echo "ok: runs, no GMP"
+
+      - name: Package the binary distribution
+        id: package
+        run: |
+          cd "$RUNNER_TEMP/ghc/ghc/_build/bindist"
+          dir=$(ls -d ghc-*-wasm32-wasi | head -1)
+          version=${dir#ghc-}; version=${version%-wasm32-wasi}
+          commit=$(cat "$RUNNER_TEMP/ghc/GHC_COMMIT")
+          name="ghc-wasm-native-$version-${commit:0:8}"
+          tar -cJf "$GITHUB_WORKSPACE/$name.tar.xz" "$dir"
+          cd "$GITHUB_WORKSPACE"
+          sha256sum "$name.tar.xz" > "$name.tar.xz.sha256"
+          cat "$name.tar.xz.sha256"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Publish as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.package.outputs.name }}
+        run: |
+          gh release create "$NAME" "$NAME.tar.xz" "$NAME.tar.xz.sha256" \
+            --title "$NAME" \
+            --notes "GMP-free wasm32-wasi GHC (native bignum backend), binary distribution.
+          Built by workflow run ${{ github.run_id }} of ${{ github.repository }} at ${{ github.sha }}:
+          haskell-wasm/ghc ${{ steps.package.outputs.commit }} (ghc-9.14 branch), hadrian flavour $FLAVOUR,
+          wasi-sdk and libffi-wasm from ghc-wasm-meta ${{ inputs.ghc_wasm_meta_rev }}.
+          Install: unpack, then ./configure --prefix=... --target=wasm32-wasi --with-system-libffi && make install
+          (with the wasi-sdk environment of scripts/build-ghc-wasm-native.sh)."
