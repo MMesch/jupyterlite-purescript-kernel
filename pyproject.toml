@@ -31,7 +31,8 @@ fields = ["description", "authors", "urls", "keywords"]
 # the built extension (with the compiler wasm and the precompiled core set) is part of the sdist,
 # so installing from it needs neither node nor a wasm GHC
 artifacts = ["jupyterlite_purescript_kernel/labextension"]
-exclude = [".github", "site/_output", "repl-core/build", "assets", "node_modules", "lib"]
+# not the demo site (site/: only for this repository's GitHub Pages)
+exclude = [".github", "/site", "repl-core/build", "assets", "node_modules", "lib"]
 
 [tool.hatch.build.targets.wheel.shared-data]
 "jupyterlite_purescript_kernel/labextension" = "share/jupyter/labextensions/jupyterlite-purescript-kernel"

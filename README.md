@@ -3,7 +3,7 @@
 > **This project is in an experimental stage.** It is developed with the assistance of different
 > AI agents, mainly Claude Opus 5.5.
 >
-> Not released yet. BSD-3-Clause (see `LICENSE`). The built assets ship
+> Alpha: released on PyPI as a pre-release. BSD-3-Clause (see `LICENSE`). The built assets ship
 > `THIRD-PARTY-LICENSES.txt` (compiler and Haskell libraries, wasi-libc, compiler-rt,
 > PureScript packages, browser_wasi_shim); `repl-core/app-repl/Main.hs` adapts parts of
 > PureScript's REPL code (`repl-core/LICENSE.purescript`).
@@ -13,6 +13,19 @@ compiler (0.15.17, `repl-core/`, built for wasm32-wasi with a GMP-free GHC) runs
 instance in a web worker on `@bjorn3/browser_wasi_shim`; compiled code runs in one hidden page
 per kernel session, so values computed by a cell are kept for later cells, as in a JavaScript
 kernel.
+
+## Install
+
+For your own JupyterLite site (JupyterLite 0.8, JupyterLab 4.6):
+
+```sh
+pip install --pre jupyterlite-purescript-kernel
+jupyter lite build
+```
+
+The site then has a PureScript kernel; nothing else to configure. The compiler and the core
+packages are part of the package (about 9 MB); further packages come from the PureScript registry
+when a notebook installs them (`%install`).
 
 ## Using it
 
@@ -103,7 +116,7 @@ either, tuples, transformers, foldable-traversable, integers, numbers, refs, ran
 aff, debug, record, foreign-object, argonaut-core, argonaut-codecs, fetch, js-promise-aff, canvas,
 now, js-timers and their dependencies (datetime, js-date, web-dom, web-events, ...), plus the
 kernel's `Kernel.Output` and `Kernel.Python`. Anything else in the package set: `%install`, e.g. `%install colors` (~3 s: fetch,
-SHA-256 check, compile) or `%install halogen` (~27 s, 18 packages; packages with JS FFI work). Installed packages last for the kernel session, as with `%pip install`; run the
+SHA-256 check, compile) or `%install halogen` (~27 s, 13 packages; packages with JS FFI work). Installed packages last for the kernel session, as with `%pip install`; run the
 `%install` cell again in a new session. The worker keeps each installed package in IndexedDB
 (sources, compiled output, purs cache-db entries; keyed by compiler and package version), so
 that takes ~3 s and needs neither network nor a package compile. Registry downloads are also
