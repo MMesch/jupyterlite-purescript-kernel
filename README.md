@@ -210,6 +210,29 @@ pure cells that depend on it (in dependency order) and marks `Effect`/`Aff` cell
 instead of re-running them. Every name is defined by one cell; cycles are refused. Details:
 [src/reactive/README.md](src/reactive/README.md).
 
+## Without Jupyter: the library
+
+The same compiler and runtime work in any web page (`src/lib.ts`; the kernel is a thin adapter
+around it, `src/kernel.ts`). `npm run build:web` (after `./build.sh`) writes `dist-web/`:
+`purescript.js` (20 KB) and `purs/` (the compiler and the precompiled core set).
+
+```js
+import { createSession } from './purescript.js';
+
+const ps = await createSession({ assetsUrl: new URL('./purs/', import.meta.url) });
+await ps.execute('import Data.Array (range)\n\nsquares = map (\\x -> x * x) (range 1 10)');
+await ps.execute('squares', { log: text => console.log(text) });   // [1,4,9,...]
+```
+
+`execute` takes anything a notebook cell takes (declarations, expressions, `x <- action`,
+`:type`, module cells, `%install`, `%%js`, `%%python`, `%model`, ...) and returns
+`{ status: 'ok' }` or `{ status: 'error', ename, evalue, traceback }`. What a cell produces goes to
+callbacks: `log` (text), `display` (rich output by MIME type), `output` (the element
+`Kernel.Output.element` draws into), `progress` (the `%install` line). `complete(line)` and
+`inspect(name)` give completions and types. `examples/playground.html` is a small playground
+built on it (serve the repository root, open `/examples/playground.html`); `test/library.mjs`
+tests it.
+
 ## AI assistants
 
 `skills/purescript-notebook/SKILL.md` teaches an AI assistant how this kernel works (cells,

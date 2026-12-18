@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PureScript playground</title>
+<!-- The PureScript library without Jupyter (src/lib.ts). Build it with `node build-web.mjs`
+     (after ./build.sh), then serve the repository root and open /examples/playground.html. -->
+<style>
+  :root {
+    --bg: #fbfbfa; --panel: #ffffff; --ink: #1f2328; --muted: #656d76; --line: #d8dee4;
+    --accent: #2563eb; --error: #b42318; --code-bg: #f6f8fa;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1115; --panel: #161a20; --ink: #e6edf3; --muted: #8d96a0; --line: #2d333b;
+      --accent: #7aa5ff; --error: #ff8a80; --code-bg: #1c2128;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .lede { color: var(--muted); margin: 0 0 24px; }
+  #status { font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+  .cell { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 14px; overflow: hidden; }
+  .cell textarea {
+    display: block; width: 100%; min-height: 3.2em; resize: vertical; border: 0; padding: 12px 14px;
+    background: var(--code-bg); color: var(--ink); font: 13.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; outline: none;
+  }
+  .bar { display: flex; gap: 8px; align-items: center; padding: 6px 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+  .bar button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 6px; padding: 3px 12px; cursor: pointer; }
+  .bar button.run { background: var(--accent); border-color: var(--accent); color: #fff; }
+  @media (prefers-color-scheme: dark) { .bar button.run { color: #0f1115; } }
+  .bar .time { margin-left: auto; }
+  .out:empty { display: none; }
+  .out { padding: 10px 14px; border-top: 1px solid var(--line); }
+  .out pre { margin: 0; white-space: pre-wrap; word-break: break-word; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
+  .out pre.error { color: var(--error); }
+  #add { font: inherit; border: 1px dashed var(--line); background: none; color: var(--muted); border-radius: 8px; width: 100%; padding: 8px; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+  <h1>PureScript playground</h1>
+  <p class="lede">The PureScript compiler runs as WebAssembly in this page. Cells share one session: definitions are kept, like a REPL. <kbd>Shift</kbd>+<kbd>Enter</kbd> runs a cell.</p>
+  <div id="status">starting the compiler…</div>
+  <div id="cells"></div>
+  <button id="add">+ cell</button>
+</main>
+<script type="module">
+import { createSession } from '../dist-web/purescript.js';
+
+const examples = [
+  'import Data.Array (range)\n\nsquares = map (\\x -> x * x) (range 1 10)',
+  'squares',
+  ':type squares',
+  '%%js Draw\nexport const dots = parent => n => () => {\n  const c = parent.ownerDocument.createElement("canvas");\n  c.width = 360; c.height = 60;\n  parent.append(c);\n  const g = c.getContext("2d");\n  for (let i = 0; i < n; i++) {\n    g.fillStyle = `hsl(${i * 360 / n} 70% 55%)`;\n    g.beginPath(); g.arc(20 + i * 32, 30, 12, 0, 2 * Math.PI); g.fill();\n  }\n};',
+  'module Draw where\n\nimport Prelude\nimport Effect (Effect)\nimport Web.HTML.HTMLElement (HTMLElement)\n\nforeign import dots :: HTMLElement -> Int -> Effect Unit',
+  'import Draw (dots)\nimport Kernel.Output (element)\n\ndo\n  el <- element\n  dots el 11',
+];
+
+const status = document.getElementById('status');
+const cells = document.getElementById('cells');
+const t0 = performance.now();
+const ps = await createSession({ assetsUrl: new URL('../dist-web/purs/', import.meta.url) });
+window.ps = ps;  // for the console (and tests)
+status.textContent = `compiler ready in ${((performance.now() - t0) / 1000).toFixed(1)} s`;
+
+function addCell(code = '') {
+  const cell = document.createElement('div');
+  cell.className = 'cell';
+  cell.innerHTML = '<textarea spellcheck="false"></textarea><div class="bar"><button class="run">Run</button><span class="time"></span></div><div class="out"></div>';
+  const [text, run, time, out] = ['textarea', '.run', '.time', '.out'].map(s => cell.querySelector(s));
+  text.value = code;
+  const fit = () => { text.style.height = 'auto'; text.style.height = text.scrollHeight + 'px'; };
+  text.addEventListener('input', fit);
+  const execute = async () => {
+    out.replaceChildren();
+    const pre = cls => { const p = document.createElement('pre'); if (cls) p.className = cls; out.append(p); return p; };
+    let log;
+    const started = performance.now();
+    const r = await ps.execute(text.value, {
+      log: t => { (log ??= pre()).textContent += t; },
+      display: data => { pre().textContent = String(data['text/plain'] ?? ''); },
+      output: async () => { const el = document.createElement('div'); out.append(el); return el; },
+      progress: { update: t => { status.textContent = t; }, finish: t => { status.textContent = t; } },
+    });
+    if (r.status === 'error') pre('error').textContent = r.traceback.join('\n');
+    time.textContent = `${((performance.now() - started) / 1000).toFixed(2)} s`;
+    return r;
+  };
+  run.addEventListener('click', execute);
+  text.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.shiftKey) { e.preventDefault(); execute(); }
+  });
+  cell.execute = execute;
+  cells.append(cell);
+  fit();
+  return cell;
+}
+
+for (const code of examples) addCell(code);
+document.getElementById('add').addEventListener('click', () => addCell().querySelector('textarea').focus());
+</script>
+</body>
+</html>

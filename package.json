@@ -31,7 +31,8 @@
     "build:lib": "tsc",
     "build:labextension": "node node_modules/@jupyter/builder/lib/build-labextension.js --core-package-file $JUPYTERLAB_CORE_PACKAGE .",
     "build:assets": "node build-assets.mjs",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "build:web": "node build-web.mjs"
   },
   "dependencies": {
     "@jupyterlab/application": "~4.6.0",
