@@ -304,7 +304,15 @@ RUN_EACH=1 node test/run-notebook.mjs \
 | Halogen counter: `%install halogen` / first run | ~30 s / ~1 s |
 | per cell (REPL input + run) | ~0.05–0.3 s, also with large packages installed; 18-cell check notebook 2.8 s |
 
+## Credits
+
+The kernel's icon is the PureScript logo by Gareth Hughes (2014), from
+https://github.com/purescript/logo, licensed under the Creative Commons Attribution 4.0
+International license (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/). Changes: cropped
+to the symbol on the dark background; the drawing itself is unchanged. See `src/logo.ts`.
+
 ## Trademarks
 
 "Jupyter" and "JupyterLite" are trademarks of LF Charities. This project is not affiliated with
-or endorsed by Project Jupyter.
+or endorsed by Project Jupyter; nor by the PureScript project, whose logo it uses as its icon
+(see Credits).

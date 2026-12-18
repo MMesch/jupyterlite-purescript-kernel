@@ -5,16 +5,14 @@ import { IKernelSpecs } from '@jupyterlite/services';
 
 import { PureScriptKernel, type IFileAccess } from './kernel';
 import { rendererFactory } from './runner';
+import { PURESCRIPT_LOGO_SVG } from './logo';
 import { reactiveFrontendPlugin } from './reactive/frontend';
 import { reactiveKernelPlugin } from './reactive/kernel';
 
 const PACKAGE = 'jupyterlite-purescript-kernel';
 
-// a plain "λ" badge (no third-party artwork)
-const LOGO = 'data:image/svg+xml,' + encodeURIComponent(
-  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="10" fill="#1d222d"/>' +
-  '<text x="32" y="45" font-size="40" text-anchor="middle" fill="#fff" font-family="sans-serif">λ</text></svg>'
-);
+// the PureScript logo (CC BY 4.0, Gareth Hughes; see logo.ts)
+const LOGO = 'data:image/svg+xml,' + encodeURIComponent(PURESCRIPT_LOGO_SVG);
 
 /** The extension's static assets, as served by JupyterLite. */
 function assetsUrl(): string {

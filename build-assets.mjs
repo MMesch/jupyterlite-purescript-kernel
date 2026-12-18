@@ -108,8 +108,9 @@ cpSync(join(assets, 'kernel'), join(target, 'kernel'), { recursive: true });
 
 // Third-party notices for what is shipped in static/purs: the compiler wasm (its licences are
 // collected by repl-core/licenses.mjs when it is built), the PureScript packages of the core set
-// (sources and compiled JS) and browser_wasi_shim. The extension's JS bundle has its own
-// third-party-licenses.json from @jupyter/builder.
+// (sources and compiled JS), browser_wasi_shim, and the PureScript logo (the kernel icon, in the
+// extension's JS bundle, whose npm dependencies are in its own third-party-licenses.json from
+// @jupyter/builder).
 const hr = '='.repeat(78);
 const notice = [`Third-party licences of the PureScript kernel's assets (static/purs).
 
@@ -117,6 +118,7 @@ const notice = [`Third-party licences of the PureScript kernel's assets (static/
 2. PureScript packages of package set ${PACKAGE_SET}, shipped as sources and compiled JS
    (bundle.json, output/), see section 2.
 3. browser_wasi_shim (worker's WASI implementation), see section 3.
+4. The PureScript logo (the kernel's icon), see section 4.
 `];
 notice.push(`\n${hr}\n1. purs-repl-core.wasm\n${hr}\n\n` + readFileSync(join(here, 'repl-core/purs-repl-core.licenses.txt'), 'utf8'));
 notice.push(`\n${hr}\n2. PureScript packages\n${hr}\n`);
@@ -131,6 +133,11 @@ const shim = join(here, 'node_modules/@bjorn3/browser_wasi_shim');
 const shimVersion = JSON.parse(readFileSync(join(shim, 'package.json'), 'utf8')).version;
 notice.push(`\n${hr}\n3. @bjorn3/browser_wasi_shim ${shimVersion} (MIT OR Apache-2.0)\n${hr}\n\n` +
   readdirSync(shim).filter(f => /^LICEN[CS]E/i.test(f)).map(f => `--- ${f} ---\n` + readFileSync(join(shim, f), 'utf8').trimEnd()).join('\n\n') + '\n');
+notice.push(`\n${hr}\n4. PureScript logo (CC BY 4.0)\n${hr}\n\nThe kernel's icon is the PureScript logo by Gareth Hughes (2014), from
+https://github.com/purescript/logo, licensed under the Creative Commons Attribution 4.0
+International license (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/). Changes: cropped
+to the symbol on the dark background; the drawing itself is unchanged. It is part of the
+extension's JavaScript (src/logo.ts in the source repository).\n`);
 writeFileSync(join(target, 'THIRD-PARTY-LICENSES.txt'), notice.join(''));
 
 console.error(`assets -> ${relative(here, target)}`);
