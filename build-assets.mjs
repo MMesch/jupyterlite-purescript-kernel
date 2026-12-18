@@ -97,7 +97,13 @@ cpSync(join(here, 'node_modules/@bjorn3/browser_wasi_shim/dist'), join(target, '
 cpSync(PURS_WASM, join(target, 'purs-repl-core.wasm'));
 cpSync(join(assets, 'bundle.json'), join(target, 'bundle.json'));
 // the output iframes import core modules from here
-cpSync(join(assets, OUT), join(target, 'output'), { recursive: true });
+// without purs's output/package.json ({"type":"module"}, for node): tools that read JupyterLab
+// extensions from wheels (e.g. notebook.link) take every package.json under an extension for its
+// manifest
+cpSync(join(assets, OUT), join(target, 'output'), {
+  recursive: true,
+  filter: src => src !== join(assets, OUT, 'package.json'),
+});
 // the core modules' source maps point at ../../pkgs/<package>/src/...: serve the sources there,
 // so devtools show PureScript also when stepping into library code
 cpSync(join(assets, 'pkgs'), join(target, 'pkgs'), {

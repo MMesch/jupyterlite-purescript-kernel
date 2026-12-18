@@ -64,6 +64,9 @@ jobs:
           test -f _output/extensions/jupyterlite-purescript-kernel/static/purs/purs-repl-core.wasm
           test -f _output/extensions/jupyterlite-purescript-kernel/static/purs/THIRD-PARTY-LICENSES.txt
           grep -q '"jupyterlite-purescript-kernel"' _output/jupyter-lite.json
+          # one package.json under the extension: its manifest (tools reading extensions from the
+          # wheel take every package.json for one)
+          test "$(unzip -l "$GITHUB_WORKSPACE"/dist/*.whl | grep -c '/labextensions/.*package\.json$')" = 1
 
       - uses: actions/upload-artifact@v4
         with:
