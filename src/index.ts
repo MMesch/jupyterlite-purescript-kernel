@@ -8,6 +8,7 @@ import { rendererFactory } from './runner';
 import { PURESCRIPT_LOGO_SVG } from './logo';
 import { reactiveFrontendPlugin } from './reactive/frontend';
 import { reactiveKernelPlugin } from './reactive/kernel';
+import { reactiveProtocolPlugin } from './reactive/protocol';
 
 const PACKAGE = 'jupyterlite-purescript-kernel';
 
@@ -59,8 +60,9 @@ const kernel: JupyterFrontEndPlugin<void> = {
       create: async options => new PureScriptKernel({
         ...options,
         assetsUrl: assetsUrl(),
-        // inert until %reactive on (or a reactive notebook) connects through the frontend plugin
-        plugins: [reactiveKernelPlugin],
+        // inert until %reactive on (or a reactive notebook) connects through the frontend plugin;
+        // jupyterlab-reactive's protocol first: it takes %reactive while that extension is connected
+        plugins: [reactiveProtocolPlugin, reactiveKernelPlugin],
         files
       })
     });

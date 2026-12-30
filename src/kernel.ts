@@ -74,7 +74,9 @@ export class PureScriptKernel extends BaseKernel implements IKernelHost {
   }
 
   sendComm(commId: string, data: object): void {
-    this.handleComm('comm_msg', { comm_id: commId, data } as any, {}, [], this.parentHeader);
+    // the message being handled (a comm message too, not only an execute request): parentHeader is only
+    // set by execute requests, so a message sent while a comm opens would have no parent and be dropped
+    this.handleComm('comm_msg', { comm_id: commId, data } as any, {}, [], this.parent?.header ?? this.parentHeader);
   }
 
   get ready(): Promise<void> {
