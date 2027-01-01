@@ -15,3 +15,5 @@ dependencies:
     # one chat stack (jupyter-chat-components 0.7) — jupyterlite-ai 0.20 does not
     - jupyter-ai-lite ==0.22.0
     - jupyter-ai-pi-lite ==0.2.6
+    # reactive notebooks (%reactive on, the cell graph): the kernel speaks its protocol
+    - jupyterlab-reactive >=0.1.0

@@ -5,10 +5,19 @@
 // Facts come from the source first (the REPL core's parse-only analysis: names, imports, instances)
 // and again after each run, from the compiled cell (effects, handles). Every name is defined by one
 // cell (naming rule `unique`); a cell that would define a name another cell defines is refused here
-// too. Reactive mode stays off until `%reactive on` or a notebook saved with a mode.
+// too. Reactive mode stays off until `%reactive on` or a notebook saved with a mode. Without
+// jupyterlab-reactive, %reactive and %deps say where reactive notebooks come from.
 import type { IInputContext, IKernelHost, IKernelPlugin, IReplResult } from '../plugins';
 
 export const REACTIVE_TARGET = 'jupyterlab_reactive';
+
+const REACTIVE_ELSEWHERE =
+  'reactive notebooks come from the JupyterLab extension jupyterlab-reactive\n' +
+  '(pip install jupyterlab-reactive, in the environment JupyterLab or the JupyterLite site is built from);\n' +
+  'with it installed, %reactive on|off switches the mode, and its toolbar shows the cell graph\n';
+const DEPS_ELSEWHERE =
+  'the dependency view comes from the JupyterLab extension jupyterlab-reactive\n' +
+  '(pip install jupyterlab-reactive): Graph and Dependencies in the notebook toolbar\n';
 const VERSION = 1;
 
 interface ICellSource {
@@ -46,9 +55,17 @@ class ReactiveProtocol implements IKernelPlugin {
   }
 
   async magic(line: string): Promise<{ text?: string; error?: string } | undefined> {
-    if (!this._commId) return undefined; // the older reactive plugin handles it
+    if (/^%deps\b/.test(line)) {
+      return {
+        text:
+          this._commId
+            ? 'the dependency view is jupyterlab-reactive\'s: Graph and Dependencies in the notebook toolbar\n'
+            : DEPS_ELSEWHERE
+      };
+    }
     const m = line.match(/^%reactive(?:\s+(on|off))?$/);
     if (!m) return undefined;
+    if (!this._commId) return { text: REACTIVE_ELSEWHERE };
     if (!m[1]) return { text: 'reactive mode: see the toolbar (jupyterlab-reactive)\n' };
     this._send({ type: 'mode', mode: m[1] === 'on' ? 'run' : 'off' });
     return {

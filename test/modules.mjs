@@ -1,4 +1,5 @@
-// Module cells and their JavaScript, run again (test/notebooks/module-checks.ipynb, reactive mode):
+// Module cells and their JavaScript, run again (test/notebooks/module-checks.ipynb, reactive mode;
+// the site needs jupyterlab-reactive, which marks stale cells and re-runs dependents):
 // changing the %%js cell recompiles the module although cells already use it; pure cells that use
 // it are re-run with the new JavaScript, Effect cells are marked stale (foreign imports are pure or
 // effectful by their type).
@@ -12,7 +13,7 @@ await openNotebook(b, site, 'module-checks.ipynb');
 const cells = `__nb.content.widgets`;
 const idle = `__nb.sessionContext.session.kernel.status === "idle"`;
 const text = i => b.evaluate(`${cells}[${i}].model.outputs.toJSON().map(o => o.text ?? o.evalue ?? "").join("")`);
-const stale = i => b.evaluate(`${cells}[${i}].hasClass("lite-fp-purescript-stale")`);
+const stale = i => b.evaluate(`${cells}[${i}].hasClass("jp-reactive-stale")`);
 async function run(i) {
   await b.evaluate(`(async () => { jupyterapp.shell.activateById(__nb.id); __nb.content.activeCellIndex = ${i};
     await jupyterapp.commands.execute("notebook:run-cell"); })()`);

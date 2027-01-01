@@ -96,9 +96,11 @@ arrays → lists), `(Py.getAs py "xs" :: Effect (Array Number))`,
 
 ## Reactive notebooks and dependencies
 
-- `%reactive on`: changing a cell re-runs the pure cells that depend on it and marks Effect cells
-  stale. Each name must be defined by exactly one cell; no cycles.
-- `%deps on`: shows under each cell what it uses and what uses it, plus a graph in the side panel.
+- Reactive notebooks need the JupyterLab extension jupyterlab-reactive (installed on the demo
+  site). `%reactive on`: running a cell runs what it needs first and the pure cells that depend on
+  it, and marks Effect cells stale. Each name must be defined by exactly one cell; no cycles.
+- Its toolbar buttons **Graph** (the cell graph) and **Dependencies** (what each cell uses and
+  what uses it) replace the former `%deps on`.
 
 ## Design models
 

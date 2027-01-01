@@ -59,8 +59,7 @@ imported by other cells; `%%js Name` gives it a foreign module (for `foreign imp
 | `%install-python PKG ...` | install Python packages from emscripten-forge (e.g. numpy) |
 | `%model [Module ...]` | the structure of module cells, `%load` files and the notebook's definitions as a class diagram; `%model modules`: their imports; `%model calls [fn]`: the call graph; `%model json`: as data (see below) |
 | `%reset` | forget imports and declarations (`:clear`) |
-| `%reactive on\|off\|status` | reactive mode (see below) |
-| `%deps on\|off\|status` | dependency view (see below; also the command "Show PureScript Cell Dependencies") |
+| `%reactive on\|off` | reactive mode, with [jupyterlab-reactive](https://github.com/mmesch/jupyterlab-reactive) (see below) |
 | `%help` | help |
 
 Editing: **Tab** completes names in scope (from imports and earlier cells), names of a module
@@ -158,27 +157,6 @@ stats <- (Py.evalAs py "{'mean': float(np.mean(xs)), 'n': len(xs)}" :: Effect { 
   its own. Downloaded packages are cached by the browser, so later starts are faster (cold: ~3 s
   for Python, ~3 s for numpy).
 
-## Dependency view
-
-`%deps on` (or the command palette: "Show PureScript Cell Dependencies") shows how cells depend
-on each other; the setting is saved in the notebook. Run the cells once so their dependencies
-are known.
-
-- Under each cell: what it uses and from which cell (`uses counter ← [3]`), which cells use it
-  (`used by [5] [8]`), effect order (`⚡ counter after [5]`). Cell numbers are links.
-- Selecting a cell highlights the cells it depends on (blue) and the cells that depend on it
-  (green).
-- The side panel draws the graph: groups of connected cells from top to bottom, ⚡ for effects,
-  dashed edges for effect dependencies; clicking a node selects the cell.
-
-Names alone miss effects: after `counter <- Ref.new 0`, the cells `Ref.modify (_ + 1) counter`
-and `Ref.read counter` both only use `counter`, but the second depends on the first's effect.
-The compiler marks *handles*, values of an opaque foreign type (`Ref`, `STRef`, `Python`, DOM
-elements, ...); effectful cells that touch the same handle, directly or through a definition that
-uses it (`tick = Ref.modify_ (_ + 1) counter`), are linked in notebook order (dashed edges).
-Effects without a shared name (console, network, global JS state) cannot be seen; those cells are
-only marked ⚡.
-
 ## Model: structure as diagrams
 
 PureScript as a design language: `%model` draws the structure of the module cells, the `%load`ed
@@ -206,9 +184,30 @@ Note: when a site is built, `jupyter lite build` leaves out content folders name
 
 ## Reactive notebooks
 
-`%reactive on` turns a notebook into a dependency graph of cells: changing a cell re-runs the
-pure cells that depend on it (in dependency order) and marks `Effect`/`Aff` cells stale
-instead of re-running them. Every name is defined by one cell; cycles are refused. Details:
+Reactive notebooks come from the JupyterLab extension
+[jupyterlab-reactive](https://github.com/mmesch/jupyterlab-reactive), which works the same way
+for any kernel; this kernel tells it what each cell defines and uses. Install it where JupyterLab
+runs or where the JupyterLite site is built (the demo site has it):
+
+```bash
+pip install jupyterlab-reactive
+```
+
+Then `%reactive on` (or the extension's toolbar) makes running a cell run what it needs first
+and the pure cells that depend on it; `Effect`/`Aff` cells that depend on it are marked stale
+instead of re-run. The toolbar's **Graph** shows the cell graph, **Dependencies** a line under
+each cell with what it uses and what uses it. Every name is defined by one cell (a second
+definition is refused).
+
+What the kernel reports comes from the compiler, not from regexes (`repl-core/app-repl/Deps.hs`):
+the names a cell defines and uses, its imports and instances (those affect every later cell),
+whether it is effectful (from its compiled type), and the *handles* it touches. Names alone miss
+effects: after `counter <- Ref.new 0`, the cells `Ref.modify (_ + 1) counter` and
+`Ref.read counter` both only use `counter`, but the second depends on the first's effect. Handles
+are values of an opaque foreign type (`Ref`, `STRef`, `Python`, DOM elements, ...); effectful
+cells that touch the same handle, directly or through a definition that uses it, are linked in
+notebook order. Effects without a shared name (console, network, global JS state) cannot be seen;
+those cells are only marked as effectful. Details:
 [src/reactive/README.md](src/reactive/README.md).
 
 ## Without Jupyter: the library
