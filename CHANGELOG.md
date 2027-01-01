@@ -12,6 +12,8 @@
   show the same). Without jupyterlab-reactive, `%reactive` and `%deps` say where reactive
   notebooks come from.
 - The demo site installs jupyterlab-reactive; its notebooks use the toolbar instead of `%deps on`.
+  It also installs [jupyterlab-mobile](https://github.com/mmesch/jupyterlab-mobile), a touch
+  layout that switches itself on on phones.
 - Fewer dependencies: `@jupyterlab/apputils`, `@jupyterlab/cells` and `@jupyterlab/notebook`
   are no longer needed.
 

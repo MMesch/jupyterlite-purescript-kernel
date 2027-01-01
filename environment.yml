@@ -17,3 +17,5 @@ dependencies:
     - jupyter-ai-pi-lite ==0.2.6
     # reactive notebooks (%reactive on, the cell graph): the kernel speaks its protocol
     - jupyterlab-reactive >=0.1.0
+    # a touch layout on phones (switches itself on on small screens)
+    - jupyterlab-mobile >=0.8.0
