@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- **Reactive notebooks come from [jupyterlab-reactive](https://github.com/mmesch/jupyterlab-reactive)**,
+  which works the same way for every kernel. The kernel speaks its protocol: the names each cell
+  defines and uses, imports and instances, effects and shared handles, all from the compiler;
+  a second definition of a name is refused. Comm messages outside executions now get a parent.
+- The kernel's own reactive mode and dependency view are removed: the JupyterLab plugin
+  `jupyterlite-purescript-kernel:reactive`, the comm `purescript.reactive`, the kernel plugin
+  behind it, and `%deps` (jupyterlab-reactive's **Graph** and **Dependencies** toolbar buttons
+  show the same). Without jupyterlab-reactive, `%reactive` and `%deps` say where reactive
+  notebooks come from.
+- The demo site installs jupyterlab-reactive; its notebooks use the toolbar instead of `%deps on`.
+- Fewer dependencies: `@jupyterlab/apputils`, `@jupyterlab/cells` and `@jupyterlab/notebook`
+  are no longer needed.
+
 ## 0.1.0
 
 The first release. A JupyterLite kernel for PureScript: the REPL core of the PureScript compiler

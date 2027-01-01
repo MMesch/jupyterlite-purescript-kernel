@@ -50,9 +50,8 @@ Magics (first line of a cell):
                         definitions; %model modules: their imports; %model calls [fn]: which
                         function calls which (from fn); %model json: as data
   %reset                forget imports and declarations (= :clear)
-  %deps on|off          show what each cell uses and what uses it (also effects through
-                        shared handles like a Ref), and a graph in the side panel
-  %reactive on|off      reactive notebook: changing a cell re-runs the cells depending on it
+  %reactive on|off      reactive notebook, with the JupyterLab extension jupyterlab-reactive:
+                        running a cell runs what it needs first and the cells depending on it
   %help                 this text
 `;
 

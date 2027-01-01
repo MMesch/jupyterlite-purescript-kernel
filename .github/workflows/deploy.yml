@@ -37,7 +37,7 @@ jobs:
         # the same pins as environment.yml
         run: |
           pip install 'jupyterlab>=4.6.5,<4.7' 'jupyterlite-core>=0.8.7,<0.9' \
-            jupyter-ai-lite==0.22.0 jupyter-ai-pi-lite==0.2.6
+            jupyter-ai-lite==0.22.0 jupyter-ai-pi-lite==0.2.6 'jupyterlab-reactive>=0.1.0'
 
       - name: purs-repl-core.wasm from the release
         env:
