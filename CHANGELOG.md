@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 - **Reactive notebooks come from [jupyterlab-reactive](https://github.com/mmesch/jupyterlab-reactive)**,
   which works the same way for every kernel. The kernel speaks its protocol: the names each cell
